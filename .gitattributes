@@ -1,1 +1,4 @@
 *.sh text eol=lf
+dataset/stop_after_answer.py text eol=lf
+dataset/first_answer_review.json text eol=lf
+dataset/math-cot-20k/edits/first-answer-100x2-v1/** text eol=lf

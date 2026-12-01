@@ -1,0 +1,182 @@
+{
+  "source_sha256": "3166f342ec838ebe0979be43923abb33fa1c80f33043aa6acc04e5d82161142a",
+  "decisions": {
+    "9801": {
+      "last_box_index": 2,
+      "different_boxes_review": "三个GCD分问，不是改答案；保留605、189、23。",
+      "answer_verification": "各组gcd分别为605、189、23；数据集短答案只有末问。"
+    },
+    "2988": {
+      "last_box_index": 3,
+      "final": "The real solutions are $\\boxed{\\left\\{(31.5,10.5),(20,22),(28,7),(16.5,18.5)\\right\\}}$.",
+      "different_boxes_review": "第一句话的四对数是全部解，随后只是格式争论；将首个完整解集合装入一盒。",
+      "answer_verification": "四对数代入两个原方程均为零；小数与首答分数相等。"
+    },
+    "12433": {
+      "last_box_index": 2,
+      "different_boxes_review": "a、b、c三个分问，保留首个完整三问答案。",
+      "answer_verification": "a=1，b=35367，c=35/72；数据集短答案只有末问。"
+    },
+    "10767": {
+      "last_box_index": 2,
+      "final": "The three consecutive day numbers are \\boxed{10, 11, 12}.",
+      "different_boxes_review": "三个数是一个答案的分量，不是修正；合并首句三个盒子。",
+      "answer_verification": "10、11、12连续且和为33，与标答相同。"
+    },
+    "17413": {
+      "last_box_index": 2,
+      "different_boxes_review": "三个分问分别为3、5、2n-3，不删除前两问。",
+      "answer_verification": "保留原三问答案；n=3,4给出3,5；数据集短答案只记一般式。"
+    },
+    "3393": {
+      "different_boxes_review": "分式与组合数乘积相等，空盒是格式占位符，取首个分式。"
+    },
+    "5861": {
+      "different_boxes_review": "cos括号、frac/dfrac差异不改变数学结果。",
+      "answer_verification": "-cos(nx)/n+C等于-(1/n)cos(nx)+C，沿用原参数约定。"
+    },
+    "7313": {
+      "reason_end_after": "Which matches the given time.",
+      "final": "The speed of the train is \\boxed{50} meters per second.",
+      "different_boxes_review": "空盒来自引用提示词；在首次完成距离/速度/时间检查处停止。",
+      "answer_verification": "(650+200)/17=50；题干原本已含速度，保留原题不修补。"
+    },
+    "20066": {
+      "different_boxes_review": "A对应160，数值与选项不是矛盾；取首个A。"
+    },
+    "5459": {
+      "reason_end_after": "Therefore, the answer is n−1 moves.",
+      "final": "The minimum number of moves is $\\boxed{n-1}$: join adjacent pieces or correctly assembled groups until the picture is complete.",
+      "different_boxes_review": "空盒是格式占位符，n-1的不同空格不改变答案；在首次已给出数量及方法处停止。",
+      "answer_verification": "每次连接让块数减1；保留题目要求的方法说明。"
+    },
+    "4501": {
+      "different_boxes_review": "B对应4，数值与选项等价；取首个B。"
+    },
+    "10095": {
+      "reason_end_after": "Perfect! So that seems to satisfy both conditions.",
+      "final": "Yes. One such fraction is $\\boxed{\\frac{28}{52}}$.",
+      "different_boxes_review": "Yes与28/52是同一存在性答案，No只是举例讨论格式；首次构造并验证后停止。"
+    },
+    "7463": {
+      "final": "The integral is $\\boxed{\\dfrac{(\\ln x)^2}{2} + C}$.",
+      "different_boxes_review": "首个答案+C在盒外，须保留整句；后面其他积分是格式例子，不是本题答案。将首次已有+C移入盒子。",
+      "answer_verification": "(ln x)^2/2+C与标答等价，保留积分常数。"
+    },
+    "506": {
+      "last_box_index": 1,
+      "final": "$\\boxed{A}$ is the knight, and B is the liar.",
+      "different_boxes_review": "首句分别说明A、B两个角色，不是改答案；保留完整角色结论，只给骑士A加框以对应标答。"
+    },
+    "591": {
+      "final": "The answer is \\boxed{Friday}.",
+      "different_boxes_review": "空盒是格式占位符，Friday始终不变；首次答案改为完整陈述句。"
+    },
+    "11801": {
+      "reason_end_after": "Setting each factor equal to zero gives x + 5 = 0 => x = -5, and x - 1 = 0 => x = 1.",
+      "final": "The solutions are $\\boxed{-5 \\text{ and } 1}$.",
+      "answer_verification": "等价因式分解给出两个根，与标答x1=-5,x2=1一致。"
+    },
+    "4493": {
+      "reason_end_after": "Therefore, the correct answer is D. Three Gorges Hydropower Station.",
+      "final": "\\boxed{D}",
+      "answer_verification": "原思考首次明确选D；对照数据集标答，未重新核实全部背景数值。"
+    },
+    "730": {
+      "reason_end_after": "So putting it all together, the answer is likely C. The Human Genome Project.",
+      "final": "\\boxed{C}",
+      "answer_verification": "原思考首次明确选C；对照数据集标答。"
+    },
+    "13767": {
+      "reason_end_after": "So maybe D is the correct answer.",
+      "final": "\\boxed{D}",
+      "answer_verification": "前文已论证真假分支均矛盾，首次选择D后停止。"
+    },
+    "4509": {
+      "reason_end_after": "So maybe the answer is B. Daqing Oilfield.",
+      "final": "\\boxed{B}",
+      "answer_verification": "原思考首次选B后停止；仅对照数据集标答。"
+    },
+    "1908": {
+      "reason_end_after": "Mercury's melting point is around -39 degrees Celsius, so it's liquid at room temperature.",
+      "final": "\\boxed{B}",
+      "answer_verification": "第一次比较完选项并得出汞的结论后停止，对应B。"
+    },
+    "15706": {
+      "reason_end_after": "In that case, option A would be the correct one.",
+      "final": "\\boxed{A}",
+      "answer_verification": "原思考比较选项和定义后首次选A；仅对照数据集标答。"
+    },
+    "7684": {
+      "reason_end_after": "Therefore, the answer should be option 1.",
+      "final": "\\boxed{1}",
+      "answer_verification": "保留首次明确选项1之前的思考，删除之后重复的一遍回答。"
+    },
+    "6407": {
+      "answer_verification": "boxed中写出y=，标答只写右侧多项式，数学内容相同。"
+    },
+    "11963": {
+      "answer_verification": "有序四元组按题目w,x,y,z顺序对应标答的四个赋值。"
+    },
+    "13255": {
+      "answer_verification": "标答含M=标签，boxed是完全相同的右侧有理式。"
+    },
+    "2580": {
+      "answer_verification": "三个分量均为1，有序三元组与x1=x2=x3=1一致。"
+    },
+    "19052": {
+      "answer_verification": "boxed省略a_n=标签，根式表达式与标答一致。"
+    },
+    "10690": {
+      "answer_verification": "boxed省略y(x)=标签，四次多项式与标答一致。"
+    },
+    "18616": {
+      "answer_verification": "boxed省略a_n=标签，两个分式及减号与标答一致。"
+    },
+    "6837": {
+      "answer_verification": "上下文求自然整数n，boxed的1对应标答n=1。"
+    },
+    "3497": {
+      "answer_verification": "句子已写constant c，boxed的5对应标答c=5。"
+    },
+    "4341": {
+      "answer_verification": "boxed的1/5对应标答a_0=1/5。"
+    },
+    "16190": {
+      "answer_verification": "盒外保留meters per second；数值3/4和数据集含单位短答案一致。"
+    },
+    "15047": {
+      "answer_verification": "40320=8!。"
+    },
+    "17772": {
+      "answer_verification": "768=24×32。"
+    },
+    "2943": {
+      "answer_verification": "times与cdot均表示乘法，2×(11!)²与标答一致。"
+    },
+    "15183": {
+      "final": "The resulting number is $\\boxed{0}$.",
+      "answer_verification": "保留首次boxed的0；将同句关于无法画图和输出格式的插话改成完整简短结论。原图形推理未重新验证。"
+    },
+    "17078": {
+      "final": "The speed of the drops relative to the road is $\\boxed{2v}$, where $v$ is the speed of the cyclist.",
+      "answer_verification": "首句已有2v，在不改变结果的前提下删除同句中再次犹豫的插话，明确v所指。"
+    },
+    "15054": {
+      "final": "The greatest possible number of distinct real numbers is $\\boxed{8}$.",
+      "answer_verification": "首个盒子后的问号改为陈述句；保留相同的8。"
+    },
+    "14820": {
+      "final": "The number of ways is $\\boxed{32!}$.",
+      "answer_verification": "首个盒子句子是关于是否写阶乘的格式疑问；改为同一数值的完整结论。"
+    },
+    "4328": {
+      "final": "The minimum number of chopsticks is $\\boxed{4}$.",
+      "answer_verification": "首个4后的问号改为陈述句。"
+    },
+    "14496": {
+      "final": "They got $\\boxed{11}$ chunks.",
+      "answer_verification": "将首次boxed句中maybe改为完整结论；不改变11。"
+    }
+  }
+}

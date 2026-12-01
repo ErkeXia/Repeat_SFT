@@ -18,6 +18,7 @@
 | [Base 解三组训练题](TRAINING_BASE_EVALUATION.md) `run_training_base_vllm.sh` | 实际 random 400、high 100、low 100 条 Math-CoT-20k 训练题 | 固定 BF16 Base、禁用 LoRA；只输入原题及原提示词；vLLM 并发 8、8192 上限；相同题目及提示词复用一次生成 | 三组正确率/长度/结束/提取指标，HTML/CSV/JSON，原题、参考解答及 Base 完整回答/token IDs；独立目录，生成与判分均可续跑 |
 | 连通与恢复测试 `smoke_test.py` | train 最短 7 条＋最长 1 条；少量 holdout/评测题 | 同正式 LoRA 配置；8 条×4 轮；比较连续训练与第 13 步崩溃后从第 8 步恢复 | loss、adapter、恢复状态、逐位比较、生成与判分、`SUCCESS.json` |
 | 随机基线 `train.py` | 固定 400 道 Math-CoT 数学题及其完整原解答 | 默认 BF16 LoRA，64 轮，每题一次更新 | 每步日志、每轮耗时/进度、8 个关键 adapter、滚动恢复点 |
+| [改进 High 100 条训练](dataset/EDITED_HIGH100_TRAINING.md) `dataset/train_edited_high100.py` | 原 high 100 道题删去重复思考尾部后的完整解答 | 沿用原 high 实验配置和 seed，从 Base 初始化 LoRA；16 轮、1,600 次更新 | 独立目录；保存 epoch 0、1–8、16；原/新文本、重新编码的监督检查、日志和完整恢复状态 |
 | [五题型各十题](dataset/TOPIC_BALANCED_TRAINING.md) `dataset/train_topic_balanced.py` | 原 Math-CoT-20k 合格池中：代数、几何、数论、组合概率、微积分各 10 条 | 题目关键词保守分类；fresh Base BF16 LoRA；50 条混合训练 16 轮，共 800 次更新 | 选题全文报告/分类依据、冻结配置与代码、epoch 0–16 每轮完整检查点、日志与可恢复状态 |
 | [五题型实验四任务评测](dataset/TOPIC_BENCHMARKS.md) `dataset/run_topic_benchmarks.sh` | 固定 MATH500 128＋GPQA 64＋BBH 100＋LiveCodeBench 100 | 先 1→2→3→4→8→12→16，再升序补齐其余 epoch；每节点完成全部四任务后继续；vLLM 并发 8、8192 上限 | 6,272 条完整回答；每节点即时报告、四张任务表的总报告；逐题保存与中断续跑 |
 | [人工 High 5 条训练](dataset/CURATED_HIGH5.md) `dataset/train_curated_high5.py` | 10 条人工回答中的原高似然组 5 条冻结文本 | 从 Base 初始化 LoRA，64 轮共 320 次更新，保存 0/16/32/48/64；100 步预热等于 20 轮 | 独立训练目录、完整状态、逐步 loss/学习率和计时；中断恢复及后续增加轮数 |

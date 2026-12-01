@@ -1,0 +1,38 @@
+{
+  "groups": {
+    "high": {
+      "samples": 100,
+      "original_characters": 1230025,
+      "edited_characters": 972859
+    },
+    "low": {
+      "samples": 100,
+      "original_characters": 1572677,
+      "edited_characters": 1259139
+    }
+  },
+  "differing_box_rows": [
+    9801,
+    2988,
+    12433,
+    10767,
+    17413,
+    3393,
+    5861,
+    7313,
+    20066,
+    5459,
+    4501,
+    10095,
+    7463,
+    506,
+    591
+  ],
+  "multiple_final_box_rows": [
+    9801,
+    12433,
+    17413
+  ],
+  "stop_sentence": "Now we have the final answer, so we should stop thinking.",
+  "token_lengths": "Not recomputed: no tokenizer/model loaded locally"
+}

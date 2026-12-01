@@ -9,6 +9,8 @@
 - [直接阅读：原始顺序前 100 条](math-cot-20k/exports/first-100/README.md)
 - [在 VM 上计算 Math-CoT-20k 全集 Base 似然并生成阅读报告](LIKELIHOOD.md)
 - [高/低似然各 100 条：一次启动两组 16 轮 LoRA 训练](LIKELIHOOD_TRAINING.md)
+- [实际 high/low 各 100 条的首次答案停止版：修改数据与原文对照](math-cot-20k/edits/first-answer-100x2-v1/README.md)
+- [改进后的 high 100 条：16 轮 LoRA，保存前 8 轮和第 16 轮，可中断恢复](EDITED_HIGH100_TRAINING.md)
 - [五种题型各十道：50 条混合训练 16 轮，每轮保留完整检查点](TOPIC_BALANCED_TRAINING.md)
 - [五题型实验四任务评测：优先指定节点，再补齐 1–16 轮；逐节点报告与续跑](TOPIC_BENCHMARKS.md)
 - [High/Low 四个 benchmark：一次启动 vLLM 评测、判分与报告](LIKELIHOOD_BENCHMARKS.md)
