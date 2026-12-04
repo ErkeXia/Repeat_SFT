@@ -14,7 +14,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from dataset.base_pass4 import (PROTOCOL, batch_name, batch_panel, generation_identity,
+from dataset.base_pass4 import (PROTOCOL, GRADING_POLICY, batch_name, batch_panel, generation_identity,
                                grade_batch, report, trials)
 from dataset.prepare_base_pass4 import as_question, verify_selection
 from dataset.math_text_grading import VERSION as GRADING_VERSION, preflight
@@ -95,6 +95,7 @@ def prepare(out, selection, base_run, batch_size=100, config=None, engine_config
         files[target.relative_to(stage).as_posix()] = file_hash(target)
     plan = {'protocol': PROTOCOL, 'created_at': now(), 'model_mode': 'base_only_no_adapter', 'model': model,
             'grading_version': GRADING_VERSION,
+            'grading_policy': GRADING_POLICY,
             'source_paths': {'selection': str(selection), 'base_run': str(base_run)},
             'source_run_sha256': file_hash(base_run / 'run.json'),
             'selection_manifest_sha256': file_hash(selection / 'manifest.json'), 'selection_config': selection_meta['config'],
@@ -178,7 +179,9 @@ def finish_reporting(out, plan):
     if summary['complete']:
         write_json(out / 'complete.json', {'plan_sha256': file_hash(out / 'setup/plan.json'),
                    'summary_sha256': file_hash(out / 'report/summary.json'), 'questions': plan['questions']})
-    write_json(out / 'progress.json', {'stage': 'complete' if summary['complete'] else 'partial_report',
+    status = 'complete' if summary['complete'] else (
+        'generation_complete_pending_grading' if summary['grading_scan_complete'] else 'partial_report')
+    write_json(out / 'progress.json', {'stage': status, 'timeout_attempts': summary['timeout_attempts'],
                'completed_questions': summary['completed_questions'], 'total_questions': plan['questions']})
     return summary
 
@@ -212,8 +215,12 @@ async def run_batches(out, plan, prepared, engine_factory, sampling_factory, out
                 await grader(out, number)
         if with_grading:
             summary = finish_reporting(out, plan)
-            if not summary['complete']:
+            if not summary['complete'] and not (plan.get('grading_policy') == GRADING_POLICY
+                                                and summary['grading_scan_complete']):
                 raise RuntimeError('Missing fully graded questions; resume the same job')
+            if summary['timeout_attempts']:
+                print(f'Generation finished; {summary["timeout_attempts"]} timed-out answers await CPU retry. '
+                      'See report/pending_grading.jsonl; use --stage retry-timeouts.', flush=True)
         else:
             write_json(out / 'progress.json', {'stage': 'generation_complete'})
     finally:
@@ -258,11 +265,14 @@ def main():
     p.add_argument('--config', type=Path)
     p.add_argument('--engine-config', type=Path)
     p.add_argument('--prepare-only', action='store_true')
-    p.add_argument('--stage', choices=['all', 'generate', 'grade', 'report'], default='all')
+    p.add_argument('--stage', choices=['all', 'generate', 'grade', 'report', 'retry-timeouts'], default='all')
+    p.add_argument('--grading-timeout', type=float, default=60, help='Seconds per operation for --stage retry-timeouts only')
     p.add_argument('--allow-partial', action='store_true', help='Grade completed attempts even within unfinished batches')
     p.add_argument('--worker', help=argparse.SUPPRESS)
     p.add_argument('--grade-batch', type=int, help=argparse.SUPPRESS)
     args = p.parse_args()
+    if not 0 < args.grading_timeout <= 600:
+        p.error('--grading-timeout must be >0 and <=600 seconds')
     if os.name != 'posix':
         raise RuntimeError('Run inference on the Linux VM. Local preparation/tests do not need a GPU.')
     configure_runtime()
@@ -272,7 +282,7 @@ def main():
             plan = verify_setup(out)
             if plan.get('grading_version') == GRADING_VERSION and args.stage != 'report':
                 preflight(out, list(iter_jsonl(out / 'setup/selection/panel.jsonl')), pipeline.check_stop)
-            if args.grade_batch is not None or args.stage == 'grade':
+            if args.grade_batch is not None or args.stage in ('grade', 'retry-timeouts'):
                 verify_runtime(out)
                 numbers = [args.grade_batch] if args.grade_batch is not None else range(1, plan['batches'] + 1)
                 for number in numbers:
@@ -280,10 +290,12 @@ def main():
                         raise ValueError('Unscheduled batch')
                     pipeline.check_stop()
                     if not (out / 'batches' / batch_name(number) / 'generation/responses.jsonl').exists():
-                        if args.allow_partial:
+                        if args.allow_partial or args.stage == 'retry-timeouts':
                             continue
                         raise ValueError(f'{batch_name(number)} has no generated answers')
-                    grade_batch(out, number, plan, args.allow_partial, pipeline.check_stop)
+                    grade_batch(out, number, plan, args.allow_partial or args.stage == 'retry-timeouts', pipeline.check_stop,
+                                retry_timeouts=args.stage == 'retry-timeouts',
+                                timeout_seconds=args.grading_timeout if args.stage == 'retry-timeouts' else 15)
                 if args.grade_batch is None:
                     finish_reporting(out, plan)
             elif args.stage == 'report':
@@ -303,20 +315,21 @@ def main():
         return
     out, selection, base_run = artifact_path(args.out), artifact_path(args.selection), artifact_path(args.base_run)
     with Pipeline(out) as pipeline:
-        if args.stage in ('grade', 'report') and not (out / 'setup').exists():
+        if args.stage in ('grade', 'report', 'retry-timeouts') and not (out / 'setup').exists():
             raise ValueError('No existing experiment to grade/report')
         plan = prepare(out, selection, base_run, args.batch_size, args.config, args.engine_config)
         print(f'BASE pass@4: {plan["questions"]} questions; {plan["total_attempts"]} attempts; '
               f'{plan["batches"]} batches; output={out}', flush=True)
         if args.prepare_only:
             return
-        if args.stage in ('all', 'grade'):
+        if args.stage in ('all', 'grade', 'retry-timeouts'):
             import math_verify
             if importlib.metadata.version('math-verify') != '0.8.0':
                 raise RuntimeError('Use pinned math-verify==0.8.0')
         code = out / 'setup/code'
         pipeline.invoke([sys.executable, '-B', '-u', code / 'dataset/evaluate_base_pass4.py',
                          '--worker', out, '--stage', args.stage,
+                         '--grading-timeout', args.grading_timeout,
                          *(['--allow-partial'] if args.allow_partial else [])], code)
 
 
