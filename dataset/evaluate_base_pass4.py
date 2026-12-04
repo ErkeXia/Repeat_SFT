@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 from dataset.base_pass4 import (PROTOCOL, batch_name, batch_panel, generation_identity,
                                grade_batch, report, trials)
 from dataset.prepare_base_pass4 import as_question, verify_selection
+from dataset.math_text_grading import VERSION as GRADING_VERSION, preflight
 from generate_vllm import configure_vllm_runtime, runtime_identity
 from recipe.common import digest, environment, file_hash, iter_jsonl, now, read_json, snapshot_code, write_json, write_jsonl
 from recipe.evaluation import bind_output
@@ -26,7 +27,8 @@ from recipe.resume import verified_code, verify_run_inputs
 from recipe.storage import GIB, require_free_space
 from recipe.vllm_generation import completed_rows, engine_options, generate_epoch, sampling_options, validate_config
 
-EXTRA_CODE = ('__init__.py', 'evaluate_base_pass4.py', 'base_pass4.py', 'prepare_base_pass4.py', 'BASE_PASS4.md')
+EXTRA_CODE = ('__init__.py', 'evaluate_base_pass4.py', 'base_pass4.py', 'prepare_base_pass4.py',
+              'math_text_grading.py', 'BASE_PASS4.md')
 
 
 def verify_setup(out):
@@ -92,6 +94,7 @@ def prepare(out, selection, base_run, batch_size=100, config=None, engine_config
         shutil.copy2(ROOT / 'dataset' / name, target)
         files[target.relative_to(stage).as_posix()] = file_hash(target)
     plan = {'protocol': PROTOCOL, 'created_at': now(), 'model_mode': 'base_only_no_adapter', 'model': model,
+            'grading_version': GRADING_VERSION,
             'source_paths': {'selection': str(selection), 'base_run': str(base_run)},
             'source_run_sha256': file_hash(base_run / 'run.json'),
             'selection_manifest_sha256': file_hash(selection / 'manifest.json'), 'selection_config': selection_meta['config'],
@@ -218,13 +221,14 @@ async def run_batches(out, plan, prepared, engine_factory, sampling_factory, out
             engine.shutdown()
 
 
-async def generation_worker(out, plan, with_grading):
+async def generation_worker(out, plan, with_grading, check_stop=lambda: None):
     configure_vllm_runtime()
     from vllm import SamplingParams
     from vllm.engine.arg_utils import AsyncEngineArgs
     from vllm.sampling_params import RequestOutputKind
     from vllm.v1.engine.async_llm import AsyncLLM
     prepared = generation_inputs(out, plan)
+    check_stop()
     task, loop, stopped = asyncio.current_task(), asyncio.get_running_loop(), []
     def stop(signum):
         if not stopped:
@@ -266,6 +270,8 @@ def main():
         out = Path(args.worker).resolve()
         with Pipeline(out, inherited=True) as pipeline:
             plan = verify_setup(out)
+            if plan.get('grading_version') == GRADING_VERSION and args.stage != 'report':
+                preflight(out, list(iter_jsonl(out / 'setup/selection/panel.jsonl')), pipeline.check_stop)
             if args.grade_batch is not None or args.stage == 'grade':
                 verify_runtime(out)
                 numbers = [args.grade_batch] if args.grade_batch is not None else range(1, plan['batches'] + 1)
@@ -283,7 +289,17 @@ def main():
             elif args.stage == 'report':
                 report(out, plan)
             else:
-                asyncio.run(generation_worker(out, plan, args.stage == 'all'))
+                if args.stage == 'all' and plan.get('grading_version') == GRADING_VERSION:
+                    # Regrade ALL saved answers before importing vLLM or touching CUDA.
+                    if (out / 'runtime/complete.json').exists():
+                        verify_runtime(out)
+                        for number in range(1, plan['batches'] + 1):
+                            pipeline.check_stop()
+                            if (out / 'batches' / batch_name(number) / 'generation/responses.jsonl').exists():
+                                grade_batch(out, number, plan, True, pipeline.check_stop)
+                        finish_reporting(out, plan)
+                    pipeline.check_stop()
+                asyncio.run(generation_worker(out, plan, args.stage == 'all', pipeline.check_stop))
         return
     out, selection, base_run = artifact_path(args.out), artifact_path(args.selection), artifact_path(args.base_run)
     with Pipeline(out) as pipeline:

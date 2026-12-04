@@ -178,7 +178,7 @@ def batch_report(out, number, plan, panel, responses, grades):
     return summary
 
 
-def grade_batch(out, number, plan, allow_partial=False, check_stop=lambda: None, grader=grade_one):
+def grade_batch(out, number, plan, allow_partial=False, check_stop=lambda: None, grader=None):
     panel, responses = generated_batch(out, number, plan)
     if not allow_partial and len(responses) != 4 * len(panel):
         raise ValueError('Generation incomplete; resume or use --stage grade --allow-partial')
@@ -187,7 +187,8 @@ def grade_batch(out, number, plan, allow_partial=False, check_stop=lambda: None,
     directory = out / 'batches' / batch_name(number)
     bind_output(directory / 'grades', {'protocol': PROTOCOL, 'plan_sha256': file_hash(out / 'setup/plan.json'),
                 'generation_identity_sha256': file_hash(directory / 'generation/identity.json'),
-                'grader_version': GRADER_VERSION, 'math_verify_version': importlib.metadata.version('math-verify')})
+                'grader_version': plan.get('grading_version', GRADER_VERSION),
+                'math_verify_version': importlib.metadata.version('math-verify')})
     path = directory / 'grades/graded.jsonl'
     rows = recover_jsonl(path)
     done = validate_grades(rows, responses, panel)
@@ -200,6 +201,16 @@ def grade_batch(out, number, plan, allow_partial=False, check_stop=lambda: None,
         if len(done) != 4 * len(panel):
             raise ValueError('Completed batch is missing grades')
         return
+    owned_judge = None
+    if grader is None:
+        if plan.get('grading_version', GRADER_VERSION) == GRADER_VERSION:
+            grader = grade_one
+        else:
+            from dataset.math_text_grading import MathTextJudge, VERSION
+            if plan['grading_version'] != VERSION:
+                raise ValueError('Unknown grading version')
+            owned_judge = MathTextJudge()
+            grader = owned_judge.grade
     try:
         for r in responses:
             check_stop()
@@ -211,7 +222,7 @@ def grade_batch(out, number, plan, allow_partial=False, check_stop=lambda: None,
             result = {k: r[k] for k in ('sample_id', 'question_id', 'seed', 'generated_tokens', 'stop_reason',
                                        'normal_chat_end', 'ended_with_eos', 'length_truncated')}
             result.update(grade, original_sample_id=q['original_sample_id'], attempt=q['attempt'],
-                          response_sha256=digest(r), grader_version=GRADER_VERSION)
+                          response_sha256=digest(r), grader_version=plan.get('grading_version', GRADER_VERSION))
             if result.get('grading_error') is not None or type(result['correct']) is not bool:
                 append_jsonl(directory / 'grades/errors.jsonl', result)
                 raise RuntimeError(f'Grading error for {sid}: {result.get("grading_error")}; saved answers retained')
@@ -221,6 +232,8 @@ def grade_batch(out, number, plan, allow_partial=False, check_stop=lambda: None,
             if len(done) % 20 == 0:
                 print(f'GRADE {batch_name(number)} {len(done)}/{4 * len(panel)}', flush=True)
     finally:
+        if owned_judge is not None:
+            owned_judge.close()
         batch_report(out, number, plan, panel, responses, rows)
         report(out, plan)
     if len(done) == 4 * len(panel):
@@ -246,6 +259,7 @@ def report(out, plan):
     if len({q['sample_id'] for q in all_questions}) != len(all_questions):
         raise ValueError('Duplicate question across batches')
     total = {'protocol': PROTOCOL, 'model': plan['model'], 'selected_questions': plan['questions'],
+             'grading_version': plan.get('grading_version', GRADER_VERSION),
              'completed_questions': len(all_questions), 'pending_questions': plan['questions'] - len(all_questions),
              'expected_attempts': 4 * plan['questions'], 'complete': len(all_questions) == plan['questions'],
              'denominator': 'questions with all four resolved grades; missing questions excluded, never scored zero',
@@ -274,6 +288,7 @@ def report(out, plan):
     atomic_text(target / 'questions.csv', buffer.getvalue())
     html = ['<!doctype html><meta charset="utf-8"><title>Math-CoT Base pass@4</title>', STYLE,
             '<h1>Qwen3-4B-Base — Math-CoT pass@4</h1>',
+            '<p>判分版本：' + escape(total['grading_version']) + '</p>',
             f'<p>已完成四次判分：{n:,} / {plan["questions"]:,} 题；未完成：{plan["questions"]-n:,}。'
             '每题四次独立采样，pass@4 表示至少一次正确。未完成题目不计入正确率。</p>',
             '<table><tr><th>pass@1</th><th>pass@2</th><th>pass@3</th><th>pass@4</th><th>首次采样正确率</th></tr><tr>' +
