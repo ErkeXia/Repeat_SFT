@@ -5,6 +5,8 @@
 目前已下载的数据集：
 
 - [Math-CoT-20k](math-cot-20k/README.md)
+- [全集按首次正确 boxed 截尾：CPU 清理、原文对照、断点恢复和后续长度筛选](FIRST_CORRECT_CLEANING.md)
+- [清理后随机 10,000 题：Qwen3-4B-Base、vLLM pass@4、分批报告与恢复](BASE_PASS4.md)
 - [直接阅读：解答最长的 100 条](math-cot-20k/exports/longest-100/README.md)
 - [直接阅读：原始顺序前 100 条](math-cot-20k/exports/first-100/README.md)
 - [在 VM 上计算 Math-CoT-20k 全集 Base 似然并生成阅读报告](LIKELIHOOD.md)
