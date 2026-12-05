@@ -1,0 +1,2 @@
+# Install into the existing training .venv; no sentence-transformers/vLLM needed.
+scipy==1.15.3

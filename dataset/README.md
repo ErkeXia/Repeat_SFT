@@ -9,6 +9,8 @@
 - [清理后随机 10,000 题：Qwen3-4B-Base、vLLM pass@4、分批报告与恢复](BASE_PASS4.md)
 - [pass@4 中文等文本答案判分修复：复用旧回答、全量重判并续跑](BASE_PASS4_REPAIR.md)
 - [pass@4 数学判分超时：复用 v2 评分、继续其余题目、单独重试待判项](BASE_PASS4_TIMEOUTS.md)
+- [pass@4 所选 10,000 题的清理后参考解答：Base 条件似然度、逐 token 结果及断点恢复](PASS4_REFERENCE_LIKELIHOOD.md)
+- [250 题抽象动作：Qwen3-Embedding、同名动作均值、Ward 20–25 簇候选报告](ACTION_CLUSTERING.md)
 - [直接阅读：解答最长的 100 条](math-cot-20k/exports/longest-100/README.md)
 - [直接阅读：原始顺序前 100 条](math-cot-20k/exports/first-100/README.md)
 - [在 VM 上计算 Math-CoT-20k 全集 Base 似然并生成阅读报告](LIKELIHOOD.md)
