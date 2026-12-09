@@ -6,3 +6,5 @@ artifacts/
 runs/
 .test_tmp/
 dataset/math-cot-20k/processed/
+
+/diagnostics/

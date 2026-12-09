@@ -1,0 +1,112 @@
+{
+  "protocol": "reasoning-actions15-calibration-v1",
+  "questions": 250,
+  "steps": 1573,
+  "taxonomy_size": 15,
+  "observed_classes": 14,
+  "original_action_names": 42,
+  "action_counts": [
+    {
+      "action_id": "A01",
+      "action": "Strategy Selection & Setup",
+      "steps": 21,
+      "questions": 21
+    },
+    {
+      "action_id": "A02",
+      "action": "Example Probing & Pattern Induction",
+      "steps": 70,
+      "questions": 60
+    },
+    {
+      "action_id": "A03",
+      "action": "Representation & Structural Reduction",
+      "steps": 211,
+      "questions": 162
+    },
+    {
+      "action_id": "A04",
+      "action": "Constraint Formulation & Substitution",
+      "steps": 177,
+      "questions": 150
+    },
+    {
+      "action_id": "A05",
+      "action": "Search Space & Feasibility Restriction",
+      "steps": 43,
+      "questions": 42
+    },
+    {
+      "action_id": "A06",
+      "action": "Bounding, Monotonicity & Invariance",
+      "steps": 59,
+      "questions": 56
+    },
+    {
+      "action_id": "A07",
+      "action": "Case Decomposition & Evaluation",
+      "steps": 64,
+      "questions": 51
+    },
+    {
+      "action_id": "A08",
+      "action": "Candidate Generation & Filtering",
+      "steps": 105,
+      "questions": 82
+    },
+    {
+      "action_id": "A09",
+      "action": "Result Derivation & Aggregation",
+      "steps": 135,
+      "questions": 126
+    },
+    {
+      "action_id": "A10",
+      "action": "Approach Rejection & Deferral",
+      "steps": 61,
+      "questions": 56
+    },
+    {
+      "action_id": "A11",
+      "action": "Error & Interpretation Revision",
+      "steps": 87,
+      "questions": 74
+    },
+    {
+      "action_id": "A12",
+      "action": "Explicit & Scope Verification",
+      "steps": 275,
+      "questions": 191
+    },
+    {
+      "action_id": "A13",
+      "action": "Derivation Review",
+      "steps": 71,
+      "questions": 70
+    },
+    {
+      "action_id": "A14",
+      "action": "Cross-Method & Approx Verification",
+      "steps": 194,
+      "questions": 139
+    },
+    {
+      "action_id": "A15",
+      "action": "Other Structural Step",
+      "steps": 0,
+      "questions": 0
+    }
+  ],
+  "steps_per_question": {
+    "4": 8,
+    "5": 28,
+    "6": 97,
+    "7": 117
+  },
+  "unknown_actions": {},
+  "original_descriptions_preserved": true,
+  "original_step_order_preserved": true,
+  "adjacent_equal_actions_merged": false,
+  "step_boundaries_available": false,
+  "per_step_manual_review_completed": false
+}

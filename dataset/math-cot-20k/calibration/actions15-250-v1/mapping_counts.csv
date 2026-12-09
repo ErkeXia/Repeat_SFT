@@ -1,0 +1,43 @@
+source_action,action_id,action,steps,explicitly_mapped
+alternative cross-check,A14,Cross-Method & Approx Verification,156,True
+approach deferral,A10,Approach Rejection & Deferral,24,True
+approximate verification,A14,Cross-Method & Approx Verification,28,True
+approximation refinement,A14,Cross-Method & Approx Verification,10,True
+bound derivation,A06,"Bounding, Monotonicity & Invariance",26,True
+boundary matching,A06,"Bounding, Monotonicity & Invariance",3,True
+cancellation reduction,A03,Representation & Structural Reduction,17,True
+candidate assessment,A08,Candidate Generation & Filtering,24,True
+candidate elimination,A08,Candidate Generation & Filtering,37,True
+candidate generation,A08,Candidate Generation & Filtering,44,True
+case decomposition,A07,Case Decomposition & Evaluation,28,True
+case evaluation,A07,Case Decomposition & Evaluation,36,True
+comparison reformulation,A03,Representation & Structural Reduction,9,True
+constraint derivation,A04,Constraint Formulation & Substitution,73,True
+constraint reformulation,A04,Constraint Formulation & Substitution,65,True
+constraint substitution,A04,Constraint Formulation & Substitution,28,True
+derivation review,A13,Derivation Review,71,True
+example exploration,A02,Example Probing & Pattern Induction,53,True
+explicit verification,A12,Explicit & Scope Verification,166,True
+feasibility probing,A02,Example Probing & Pattern Induction,3,True
+feasibility restriction,A05,Search Space & Feasibility Restriction,27,True
+inductive extension,A02,Example Probing & Pattern Induction,1,True
+inference revision,A11,Error & Interpretation Revision,52,True
+interpretation revision,A11,Error & Interpretation Revision,35,True
+invariance derivation,A06,"Bounding, Monotonicity & Invariance",14,True
+monotonicity analysis,A06,"Bounding, Monotonicity & Invariance",11,True
+pattern generalization,A02,Example Probing & Pattern Induction,11,True
+property deduction,A06,"Bounding, Monotonicity & Invariance",5,True
+recursive descent,A02,Example Probing & Pattern Induction,2,True
+representation change,A03,Representation & Structural Reduction,128,True
+representation simplification,A03,Representation & Structural Reduction,32,True
+resource restriction,A05,Search Space & Feasibility Restriction,2,True
+result aggregation,A09,Result Derivation & Aggregation,35,True
+result derivation,A09,Result Derivation & Aggregation,85,True
+scope verification,A12,Explicit & Scope Verification,109,True
+search space restriction,A05,Search Space & Feasibility Restriction,14,True
+state space reduction,A03,Representation & Structural Reduction,21,True
+strategy selection,A01,Strategy Selection & Setup,21,True
+symmetry reduction,A03,Representation & Structural Reduction,4,True
+tentative conclusion,A09,Result Derivation & Aggregation,15,True
+transformation preconditions,A04,Constraint Formulation & Substitution,11,True
+unproductive approach rejection,A10,Approach Rejection & Deferral,37,True

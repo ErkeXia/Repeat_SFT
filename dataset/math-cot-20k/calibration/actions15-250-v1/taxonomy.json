@@ -1,0 +1,138 @@
+{
+  "version": "user-action-taxonomy-15-v1",
+  "normalization": "Strip and collapse whitespace, then casefold; preserve punctuation.",
+  "fallback_action_id": "A15",
+  "actions": [
+    {
+      "action_id": "A01",
+      "action": "Strategy Selection & Setup",
+      "source_actions": [
+        "strategy selection"
+      ]
+    },
+    {
+      "action_id": "A02",
+      "action": "Example Probing & Pattern Induction",
+      "source_actions": [
+        "example exploration",
+        "pattern generalization",
+        "feasibility probing",
+        "recursive descent",
+        "inductive extension"
+      ]
+    },
+    {
+      "action_id": "A03",
+      "action": "Representation & Structural Reduction",
+      "source_actions": [
+        "representation change",
+        "representation simplification",
+        "comparison reformulation",
+        "state space reduction",
+        "cancellation reduction",
+        "symmetry reduction"
+      ]
+    },
+    {
+      "action_id": "A04",
+      "action": "Constraint Formulation & Substitution",
+      "source_actions": [
+        "constraint derivation",
+        "constraint reformulation",
+        "constraint substitution",
+        "transformation preconditions"
+      ]
+    },
+    {
+      "action_id": "A05",
+      "action": "Search Space & Feasibility Restriction",
+      "source_actions": [
+        "feasibility restriction",
+        "search space restriction",
+        "resource restriction"
+      ]
+    },
+    {
+      "action_id": "A06",
+      "action": "Bounding, Monotonicity & Invariance",
+      "source_actions": [
+        "bound derivation",
+        "boundary matching",
+        "invariance derivation",
+        "monotonicity analysis",
+        "property deduction"
+      ]
+    },
+    {
+      "action_id": "A07",
+      "action": "Case Decomposition & Evaluation",
+      "source_actions": [
+        "case evaluation",
+        "case decomposition"
+      ]
+    },
+    {
+      "action_id": "A08",
+      "action": "Candidate Generation & Filtering",
+      "source_actions": [
+        "candidate generation",
+        "candidate elimination",
+        "candidate assessment"
+      ]
+    },
+    {
+      "action_id": "A09",
+      "action": "Result Derivation & Aggregation",
+      "source_actions": [
+        "result derivation",
+        "result aggregation",
+        "tentative conclusion"
+      ]
+    },
+    {
+      "action_id": "A10",
+      "action": "Approach Rejection & Deferral",
+      "source_actions": [
+        "unproductive approach rejection",
+        "approach deferral"
+      ]
+    },
+    {
+      "action_id": "A11",
+      "action": "Error & Interpretation Revision",
+      "source_actions": [
+        "inference revision",
+        "interpretation revision"
+      ]
+    },
+    {
+      "action_id": "A12",
+      "action": "Explicit & Scope Verification",
+      "source_actions": [
+        "explicit verification",
+        "scope verification"
+      ]
+    },
+    {
+      "action_id": "A13",
+      "action": "Derivation Review",
+      "source_actions": [
+        "derivation review"
+      ]
+    },
+    {
+      "action_id": "A14",
+      "action": "Cross-Method & Approx Verification",
+      "source_actions": [
+        "alternative cross-check",
+        "approximate verification",
+        "approximation refinement"
+      ]
+    },
+    {
+      "action_id": "A15",
+      "action": "Other Structural Step",
+      "source_actions": []
+    }
+  ]
+}

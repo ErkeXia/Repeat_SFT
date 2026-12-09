@@ -1,0 +1,16 @@
+action_id,action,steps,questions
+A01,Strategy Selection & Setup,21,21
+A02,Example Probing & Pattern Induction,70,60
+A03,Representation & Structural Reduction,211,162
+A04,Constraint Formulation & Substitution,177,150
+A05,Search Space & Feasibility Restriction,43,42
+A06,"Bounding, Monotonicity & Invariance",59,56
+A07,Case Decomposition & Evaluation,64,51
+A08,Candidate Generation & Filtering,105,82
+A09,Result Derivation & Aggregation,135,126
+A10,Approach Rejection & Deferral,61,56
+A11,Error & Interpretation Revision,87,74
+A12,Explicit & Scope Verification,275,191
+A13,Derivation Review,71,70
+A14,Cross-Method & Approx Verification,194,139
+A15,Other Structural Step,0,0
