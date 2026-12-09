@@ -10,6 +10,7 @@
 - [pass@4 中文等文本答案判分修复：复用旧回答、全量重判并续跑](BASE_PASS4_REPAIR.md)
 - [pass@4 数学判分超时：复用 v2 评分、继续其余题目、单独重试待判项](BASE_PASS4_TIMEOUTS.md)
 - [pass@4 完整题目按答对 1／2／3 次分组导出：题目、参考解答、四次回答和数量](PASS4_SUCCESS_GROUPS.md)
+- [答对 1–3 次全保留，随机补入 0/4 难题至 5,000 条，同时检查 10,000 条参考解答似然度](PASS4_SELECT5000.md)
 - [pass@4 所选 10,000 题的清理后参考解答：Base 条件似然度、逐 token 结果及断点恢复](PASS4_REFERENCE_LIKELIHOOD.md)
 - [250 题抽象动作：Qwen3-Embedding、同名动作均值、Ward 20–25 簇候选报告](ACTION_CLUSTERING.md)
 - [250 条解答的 15 类动作校准集：原 trace、步骤总结、固定映射及测试输入](math-cot-20k/calibration/actions15-250-v1/README.md)
