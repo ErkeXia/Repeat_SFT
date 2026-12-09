@@ -16,10 +16,11 @@ class Object(SimpleNamespace):
 
 
 class BatchClient:
-    def __init__(self, fail_after_create=False):
+    def __init__(self, fail_after_create=False, request_to_raw=None):
         self.uploads, self.creates, self.downloads = 0, 0, 0
         self.jobs, self.inputs = {}, {}
         self.fail_after_create = fail_after_create
+        self.request_to_raw = request_to_raw or (lambda r: raw(r['custom_id']))
         self.files = SimpleNamespace(create=self.upload,
                                      with_streaming_response=SimpleNamespace(content=self.content))
         self.batches = SimpleNamespace(create=self.create, retrieve=lambda ident: self.jobs[ident],
@@ -54,15 +55,18 @@ class BatchClient:
                 client.downloads += 1
                 rows = [json.loads(line) for line in client.inputs[job.input_file_id].splitlines()]
                 # Reverse ordering tests custom_id joins rather than positional matching.
-                write_jsonl(path, [raw(r['custom_id']) for r in reversed(rows)])
+                write_jsonl(path, [client.request_to_raw(r) for r in reversed(rows)])
         return Download()
 
 
 LABELS = a.labels_from_prompt((a.PROMPTS / 'system_prompt.txt').read_text(encoding='utf-8-sig'))
+QUOTES = ['First establish the governing relations.', 'Next explore the available alternatives.',
+          'Finally verify the proposed result.']
 
 
 def annotation():
-    return {'status': 'ok', 'unresolved_reason': None, 'steps': [
+    return {'status': 'ok', 'unresolved_reason': None,
+            'segments': [{'step_id': i+1, 'start_quote': q} for i, q in enumerate(QUOTES)], 'steps': [
         {'step_id': i+1, 'action': LABELS[i],
          'desc': 'Evaluate the available relations and identify a useful structural transition for the subsequent derivation.'}
         for i in range(3)]}
@@ -83,7 +87,7 @@ class AnnotationTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.source = self.root / 'source.jsonl'
         self.rows = [{'question_id': f'q-{i}', 'sample_id': f's-{i}', 'row_index': i,
-                      'question': f'Question {i}', 'response': f'<think>Reference 解答 {i}</think> Final Answer',
+                      'question': f'Question {i}', 'response': '<think>'+' '.join(QUOTES)+'</think> Final Answer',
                       'steps': annotation()['steps']} for i in range(12)]
         self.rows[0]['row_index'] = 20144
         write_jsonl(self.source, self.rows)
@@ -134,14 +138,14 @@ class AnnotationTests(unittest.TestCase):
 
     def test_validation_no_fence_repair_unknown_labels_and_truncation(self):
         text = json.dumps(annotation())
-        obj, errors, warnings = a.validate_content(text, LABELS)
+        obj, errors, warnings = a.validate_content(text, LABELS, schema=a.SEGMENTS)
         self.assertFalse(errors)
-        self.assertTrue(a.validate_content('```json\n'+text+'\n```', LABELS)[1])
+        self.assertTrue(a.validate_content('```json\n'+text+'\n```', LABELS, schema=a.SEGMENTS)[1])
         bad = annotation(); bad['steps'][0]['action'] = 'invented'
-        self.assertTrue(a.validate_content(json.dumps(bad), LABELS)[1])
+        self.assertTrue(a.validate_content(json.dumps(bad), LABELS, schema=a.SEGMENTS)[1])
         bad = annotation(); bad['steps'][0]['desc'] += ' triangle 42'
-        self.assertTrue(a.validate_content(json.dumps(bad), LABELS)[1])
-        self.assertFalse(a.response_record(raw('x', finish='length'), LABELS)['resolved'])
+        self.assertTrue(a.validate_content(json.dumps(bad), LABELS, schema=a.SEGMENTS)[1])
+        self.assertFalse(a.response_record(raw('x', finish='length'), LABELS, schema=a.SEGMENTS)['resolved'])
         self.assertTrue(a.validate_content('{"status":"ok","status":"unresolved"}', LABELS)[1])
 
     def test_sequence_alignment_handles_different_step_counts(self):

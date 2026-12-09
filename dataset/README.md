@@ -14,7 +14,7 @@
 - [pass@4 所选 10,000 题的清理后参考解答：Base 条件似然度、逐 token 结果及断点恢复](PASS4_REFERENCE_LIKELIHOOD.md)
 - [250 题抽象动作：Qwen3-Embedding、同名动作均值、Ward 20–25 簇候选报告](ACTION_CLUSTERING.md)
 - [250 条解答的 15 类动作校准集：原 trace、步骤总结、固定映射及测试输入](math-cot-20k/calibration/actions15-250-v1/README.md)
-- [Qwen3.7-plus thinking 标注：固定 30 条试标注、5,000 条文件 Batch、报告与恢复](QWEN_ACTION_ANNOTATION.md)
+- [Qwen3.7-plus thinking 标注：新版分段 prompt、30 条试标注、5,000 条文件 Batch、描述修复与前后统计](QWEN_ACTION_ANNOTATION.md)
 - [直接阅读：解答最长的 100 条](math-cot-20k/exports/longest-100/README.md)
 - [直接阅读：原始顺序前 100 条](math-cot-20k/exports/first-100/README.md)
 - [在 VM 上计算 Math-CoT-20k 全集 Base 似然并生成阅读报告](LIKELIHOOD.md)

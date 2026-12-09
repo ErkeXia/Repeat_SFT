@@ -10,8 +10,9 @@ sys.path.insert(0, str(ROOT))
 
 from recipe.paths import artifact_path
 from recipe.pipeline import Pipeline
-from dataset.action_annotation import CONFIG, GOLD, PROMPTS, collected, load_job, prepare, report
+from dataset.action_annotation import CONFIG, GOLD, PROMPTS, load_job, prepare, report, results_with_retries
 from dataset.action_annotation_api import require_collected_terminal, run_batch, run_pilot
+from dataset.action_annotation_repair import overlay_repairs, run_description_repairs
 
 
 def main():
@@ -36,6 +37,11 @@ def main():
     s.add_argument('--adopt', action='append', default=[], metavar='PART=BATCH_ID')
     s.add_argument('--retry-submission', action='append', default=[], metavar='PART',
                    help='Only after independently confirming the previously ambiguous submission did not create a job')
+    s.add_argument('--no-description-repair', action='store_true', help='Collect original Batch only; skip automatic description repair')
+    s = sub.add_parser('repair-descriptions', help='Resume bounded description-only file Batch repair after the original Batch is collected')
+    s.add_argument('--job', required=True)
+    s.add_argument('--wait', action='store_true')
+    s.add_argument('--poll-seconds', type=int, default=60)
     s = sub.add_parser('report', help='Offline: re-parse saved outputs and rebuild HTML/JSON/CSV')
     s.add_argument('--job', required=True)
     s.add_argument('--retry-job', action='append', help='Merge saved results from retry jobs without altering raw evidence; repeatable')
@@ -57,7 +63,12 @@ def main():
             run_pilot(out, args.concurrency, args.retry_failed, pipeline.check_stop)
         elif args.command == 'batch':
             adopts = dict(pair.split('=', 1) for pair in args.adopt)
-            run_batch(out, pipeline.check_stop, args.wait, args.poll_seconds, args.retry_submission, adopts)
+            done = run_batch(out, pipeline.check_stop, args.wait, args.poll_seconds, args.retry_submission, adopts)
+            plan = load_job(out)
+            if done and not args.no_description_repair and plan.get('description_repair_max_rounds', 0):
+                run_description_repairs(out, pipeline.check_stop, args.wait, args.poll_seconds)
+        elif args.command == 'repair-descriptions':
+            run_description_repairs(out, pipeline.check_stop, args.wait, args.poll_seconds)
         elif args.command == 'report':
             report(out, [artifact_path(p) for p in args.retry_job] if args.retry_job else None)
         else:
@@ -65,7 +76,8 @@ def main():
             if plan['mode'] != 'batch': raise ValueError('Use pilot --retry-failed for pilot jobs')
             for part in plan['parts']:
                 require_collected_terminal(out, part)
-            rows, results = collected(out, plan)
+            rows, _, results, _ = results_with_retries(out, plan)
+            results, _ = overlay_repairs(out, plan, rows, results)
             ids = {r['custom_id'] for r in rows if r['custom_id'] not in results or not results[r['custom_id']]['resolved']}
             if not ids:
                 print('No failed/unresolved/missing rows remain. No retry job created.')

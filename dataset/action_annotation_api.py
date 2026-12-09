@@ -266,5 +266,5 @@ def run_batch(job, check_stop, wait_all=False, poll_seconds=60, retry_submission
         if terminal == len(plan['parts']) or not wait_all:
             if terminal == len(plan['parts']):
                 print('All remote jobs are terminal. Inspect report/needs_review.jsonl before treating the dataset as complete.', flush=True)
-            return
+            return terminal == len(plan['parts'])
         sleep_checked(poll_seconds, check_stop)
