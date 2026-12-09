@@ -1,0 +1,2 @@
+# CPU-only API client; no torch, model weights or dataset download.
+openai>=1.68.0,<3

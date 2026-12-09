@@ -1,0 +1,440 @@
+"""Frozen inputs, strict output checks and descriptive agreement reports. CPU only."""
+from __future__ import annotations
+
+from collections import Counter
+import csv
+import html
+import io
+import json
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+
+from recipe.common import digest, file_hash, iter_jsonl, now, read_json, write_json, write_jsonl
+
+ROOT = Path(__file__).resolve().parents[1]
+PROMPTS = ROOT / 'dataset/prompts/actions15-qwen37-v1'
+CONFIG = ROOT / 'dataset/configs/qwen37_actions.json'
+GOLD = ROOT / 'dataset/math-cot-20k/calibration/actions15-250-v1/gold.jsonl'
+FEWSHOT_ROWS = {20144, 13140, 13883}
+FEWSHOT_QIDS = {
+    '04a1b36b02ed8f257a407a24f5e2468581ff45ebab30cb78a97a6143c39cc595',
+    '8c7d71b0057fecdfae5ff47c4be2361910750235b9f113733b270ce69b8a61f3',
+    '9483b0dfa5187878c9e9f45accf1f13f3ac4d919b0ff88dfd9d6878fd0d3a30e',
+}
+LIMITATION = ('Agreement with the existing mapped 250-reference annotations, not independently '
+              'verified accuracy. Reference definitions and granularity predate this prompt. '
+              'Descriptions need semantic human review; no text-boundary accuracy is measured.')
+
+
+def atomic_text(path, text):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + '.tmp-' + uuid.uuid4().hex)
+    with temp.open('w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    temp.replace(path)
+
+
+def labels_from_prompt(text):
+    labels = re.findall(r'^\d+\. ([^\n:]+):', text, re.M)
+    if len(labels) != 15 or len(set(labels)) != 15:
+        raise ValueError('Expected exactly fifteen unique action definitions in the frozen prompt')
+    return labels
+
+
+def check_config(c):
+    if c['enable_thinking'] is not True:
+        raise ValueError('This experiment requires thinking mode')
+    if not c['base_url'].startswith('https://') or '@' in c['base_url'] or '?' in c['base_url']:
+        raise ValueError('Use an HTTPS base URL without credentials or query parameters')
+    if c['batch_endpoint'] != '/v1/chat/completions':
+        raise ValueError('Only file Batch chat completions are supported')
+    if any('key' in k.lower() and k != 'api_key_env' for k in c):
+        raise ValueError('Do not put API keys into the config; use the named environment variable')
+    for name, ceiling in [('batch_max_requests', 50000), ('batch_max_bytes', 500000000),
+                          ('batch_max_line_bytes', 6000000)]:
+        if not 0 < c[name] <= ceiling:
+            raise ValueError(f'Invalid {name}')
+    if not 0 < c['thinking_budget'] <= c['max_tokens']:
+        raise ValueError('Use positive thinking_budget <= max_tokens')
+
+
+def normalize_rows(rows):
+    result, seen = [], set()
+    for r in rows:
+        qid = r.get('question_id')
+        if not isinstance(qid, str) or not qid or qid in seen:
+            raise ValueError(f'Missing or duplicate question_id: {qid}')
+        if not all(isinstance(r.get(k), str) and r[k].strip() for k in ('question', 'response')):
+            raise ValueError(f'{qid}: expected full question and response strings, not generated attempts')
+        seen.add(qid)
+        result.append({'custom_id': 'action-' + digest(qid)[:32], 'question_id': qid,
+                       'sample_id': r.get('sample_id', r.get('id')), 'row_index': r.get('row_index'),
+                       'question': r['question'], 'response': r['response'],
+                       'response_sha256': digest(r['response'].encode()),
+                       'fewshot_overlap': qid in FEWSHOT_QIDS or r.get('row_index') in FEWSHOT_ROWS})
+    if len({r['custom_id'] for r in result}) != len(result):
+        raise ValueError('custom_id collision')
+    return result
+
+
+def request_body(row, system, template, config):
+    # No gold labels, reference annotation, or grading metadata enters the messages.
+    user = template.format(question=row['question'], response=row['response'])
+    return {k: config[k] for k in ('model', 'enable_thinking', 'thinking_budget',
+                                  'max_tokens', 'temperature', 'top_p')} | {
+        'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]}
+
+
+def split_requests(folder, rows, system, template, config):
+    folder.mkdir(parents=True)
+    parts, stream, size, ids = [], None, 0, []
+    try:
+        for row in rows:
+            request = {'custom_id': row['custom_id'], 'method': 'POST', 'url': config['batch_endpoint'],
+                       'body': request_body(row, system, template, config)}
+            line = (json.dumps(request, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
+            if len(line) > min(config['batch_max_line_bytes'], config['batch_max_bytes']):
+                raise ValueError(f'{row["question_id"]}: input exceeds byte limit; no silent truncation')
+            if stream is not None and (len(ids) >= config['batch_max_requests'] or size + len(line) > config['batch_max_bytes']):
+                stream.close()
+                parts.append({'name': name, 'file': f'requests/{name}.jsonl', 'count': len(ids), 'bytes': size, 'ids': ids})
+                stream = None
+            if stream is None:
+                name = f'part-{len(parts)+1:04d}'
+                stream = (folder / f'{name}.jsonl').open('wb')
+                size, ids = 0, []
+            stream.write(line)
+            size += len(line)
+            ids.append(row['custom_id'])
+        if stream is not None:
+            stream.close()
+            parts.append({'name': name, 'file': f'requests/{name}.jsonl', 'count': len(ids), 'bytes': size, 'ids': ids})
+    finally:
+        if stream is not None:
+            stream.close()
+    return parts
+
+
+def prepare(out, source, mode, count=30, seed=42, config_path=CONFIG, prompt_dir=PROMPTS,
+            expected=250, parent=None, selected_ids=None):
+    out, source, prompt_dir = Path(out), Path(source), Path(prompt_dir)
+    config = read_json(config_path)
+    check_config(config)
+    request = {'mode': mode, 'source_sha256': file_hash(source), 'count': count, 'seed': seed,
+               'config_sha256': file_hash(config_path), 'system_sha256': file_hash(prompt_dir / 'system_prompt.txt'),
+               'user_sha256': file_hash(prompt_dir / 'user_prompt.txt'), 'expected': expected,
+               'parent': str(parent) if parent else None,
+               'selected_ids': sorted(selected_ids) if selected_ids is not None else None}
+    if (out / 'setup/manifest.json').exists():
+        plan = load_job(out)
+        if plan['request'] != request:
+            raise ValueError('Existing job has different inputs/config; choose a new --out')
+        return plan
+    if (out / 'setup').exists():
+        raise ValueError('Incomplete setup exists; retain it and choose a new --out')
+    original = list(iter_jsonl(source))
+    if len(original) != expected:
+        raise ValueError(f'Expected {expected} source rows, got {len(original)}')
+    rows = normalize_rows(original)
+    if mode == 'pilot':
+        eligible = sorted((r for r in rows if not r['fewshot_overlap']), key=lambda r: r['question_id'])
+        if not 0 < count <= len(eligible):
+            raise ValueError('Invalid pilot size')
+        rows = random.Random(seed).sample(eligible, count)
+    elif selected_ids is not None:
+        if not set(selected_ids) <= {r['custom_id'] for r in rows}:
+            raise ValueError('Retry IDs are not present in frozen samples')
+        rows = [r for r in rows if r['custom_id'] in selected_ids]
+    if not rows:
+        raise ValueError('No requests to prepare')
+    system = (prompt_dir / 'system_prompt.txt').read_bytes().decode('utf-8-sig')
+    template = (prompt_dir / 'user_prompt.txt').read_bytes().decode('utf-8-sig')
+    labels = labels_from_prompt(system)
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.setup-', dir=out) as tmp:
+        stage = Path(tmp)
+        for name in ('system_prompt.txt', 'user_prompt.txt'):
+            shutil.copyfile(prompt_dir / name, stage / name)
+        write_json(stage / 'config.json', config)
+        write_jsonl(stage / 'samples.jsonl', rows)
+        if mode == 'pilot':
+            chosen = {r['question_id'] for r in rows}
+            write_jsonl(stage / 'gold.jsonl', (r for r in original if r['question_id'] in chosen))
+        parts = split_requests(stage / 'requests', rows, system, template, config)
+        for rel in ('dataset/annotate_actions.py', 'dataset/action_annotation.py', 'dataset/action_annotation_api.py',
+                    'recipe/common.py', 'recipe/paths.py', 'recipe/pipeline.py'):
+            target = stage / 'code' / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, target)
+        git = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True)
+        plan = {'protocol': 'qwen-actions15-v1', 'created_at': now(), 'job_id': uuid.uuid4().hex,
+                'request': request, 'source_path': str(source.resolve()), 'mode': mode, 'questions': len(rows),
+                'labels': labels, 'parts': parts, 'git_commit': git.stdout.strip() or None,
+                'fewshot_excluded_rows': sorted(FEWSHOT_ROWS) if mode == 'pilot' else [],
+                'fewshot_overlap': sum(r['fewshot_overlap'] for r in rows),
+                'reference_limitations': LIMITATION if mode == 'pilot' else None,
+                'files': {p.relative_to(stage).as_posix(): file_hash(p) for p in stage.rglob('*') if p.is_file()}}
+        write_json(stage / 'manifest.json', plan)
+        stage.rename(out / 'setup')
+    return plan
+
+
+def load_job(job):
+    job = Path(job)
+    plan = read_json(job / 'setup/manifest.json')
+    if plan['protocol'] != 'qwen-actions15-v1':
+        raise ValueError('Unsupported job protocol')
+    for name, sha in plan['files'].items():
+        if file_hash(job / 'setup' / name) != sha:
+            raise ValueError(f'Frozen file changed: {name}; do not mix requests or overwrite inputs')
+    return plan
+
+
+FORBIDDEN = re.compile(r'\b(?:triang\w*|circl\w*|angles?|tangen\w*|primes?|integers?|divisor\w*|'
+                       r'modulo|remainders?|polynomi\w*|roots?|derivativ\w*|integral\w*|matri(?:x|ces)|'
+                       r'vector\w*|probabilit\w*|chessboard\w*|domino\w*|graphs?|vert(?:ex|ices)|'
+                       r'sines?|cosines?|logarithm\w*|coordinat\w*|cauchy[–-]schwarz|pigeonhole|vieta)\b', re.I)
+
+
+def validate_content(content, labels):
+    errors, warnings = [], []
+    try:
+        def unique(pairs):
+            d = {}
+            for k, v in pairs:
+                if k in d:
+                    raise ValueError(f'Duplicate JSON key: {k}')
+                d[k] = v
+            return d
+        obj = json.loads(content, object_pairs_hook=unique,
+                         parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+    except (ValueError, TypeError) as exc:
+        return None, [f'Invalid raw JSON: {exc}'], []
+    if not isinstance(obj, dict) or set(obj) != {'status', 'unresolved_reason', 'steps'}:
+        return obj, ['Expected exactly status, unresolved_reason, steps'], []
+    steps = obj['steps']
+    if obj['status'] == 'unresolved':
+        if steps != [] or not isinstance(obj['unresolved_reason'], str) or not obj['unresolved_reason'].strip():
+            errors.append('Unresolved requires empty steps and a nonempty reason')
+        return obj, errors, warnings
+    if obj['status'] != 'ok' or obj['unresolved_reason'] is not None:
+        errors.append('Invalid status/unresolved_reason combination')
+    if not isinstance(steps, list) or not 3 <= len(steps) <= 7:
+        return obj, errors + ['Expected 3–7 steps'], warnings
+    for i, step in enumerate(steps, 1):
+        if not isinstance(step, dict) or set(step) != {'step_id', 'action', 'desc'}:
+            errors.append(f'Step {i}: unexpected fields')
+            continue
+        if type(step['step_id']) is not int or step['step_id'] != i:
+            errors.append(f'Step {i}: nonconsecutive step_id')
+        if step['action'] not in labels:
+            errors.append(f'Step {i}: unknown action')
+        desc = step['desc']
+        if not isinstance(desc, str):
+            errors.append(f'Step {i}: desc must be a string')
+            continue
+        if not 12 <= len(desc.split()) <= 22:
+            errors.append(f'Step {i}: word count {len(desc.split())} outside 12–22')
+        if re.search(r'\d|[=<>^*/\\$]|(?<!\S)[+−-](?!\S)', desc):
+            errors.append(f'Step {i}: digits/formula/operator detected')
+        if FORBIDDEN.search(desc):
+            errors.append(f'Step {i}: forbidden term {FORBIDDEN.search(desc).group()}')
+        if re.search(r'\bthe (?:solver|model|author|problem)\b', desc, re.I):
+            errors.append(f'Step {i}: forbidden narrator reference')
+        if not re.fullmatch(r'[^.!?\n]+[.]', desc.strip()):
+            warnings.append(f'Step {i}: manually check single-sentence punctuation')
+    # Arbitrary variable names, verb syntax and semantic abstraction cannot be fully checked by regex.
+    return obj, errors, warnings
+
+
+def sequence_metrics(gold, pred):
+    # Levenshtein alignment is diagnostic; no source-text boundaries exist in this gold set.
+    n, m = len(gold), len(pred)
+    dp = [[0]*(m+1) for _ in range(n+1)]
+    for i in range(n+1): dp[i][0] = i
+    for j in range(m+1): dp[0][j] = j
+    for i in range(1, n+1):
+        for j in range(1, m+1):
+            dp[i][j] = min(dp[i-1][j]+1, dp[i][j-1]+1, dp[i-1][j-1]+(gold[i-1] != pred[j-1]))
+    pairs, i, j = [], n, m
+    while i or j:
+        if i and j and dp[i][j] == dp[i-1][j-1]+(gold[i-1] != pred[j-1]):
+            pairs.append((gold[i-1], pred[j-1])); i -= 1; j -= 1
+        elif i and dp[i][j] == dp[i-1][j]+1:
+            pairs.append((gold[i-1], '<missing>')); i -= 1
+        else:
+            pairs.append(('<extra>', pred[j-1])); j -= 1
+    return {'exact_sequence': gold == pred, 'step_count_match': n == m,
+            'edit_distance': dp[n][m], 'normalized_similarity': 1-dp[n][m]/max(n, m, 1),
+            'aligned_pairs': list(reversed(pairs))}
+
+
+def response_record(raw, labels):
+    response = raw.get('response') or {}
+    body = response.get('body') or {}
+    choices = body.get('choices') or []
+    choice = choices[0] if choices else {}
+    message = choice.get('message') or {}
+    content = message.get('content')
+    obj, errors, warnings = validate_content(content, labels)
+    if raw.get('error') or response.get('status_code') != 200:
+        errors.insert(0, 'API request failed')
+    if choice.get('finish_reason') != 'stop':
+        errors.append(f'Incomplete/unexpected finish_reason: {choice.get("finish_reason")}')
+    return {'annotation': obj, 'validation_errors': errors, 'validation_warnings': warnings,
+            'automated_valid': not errors, 'resolved': not errors and obj['status'] == 'ok',
+            'content': content, 'reasoning_content': message.get('reasoning_content'),
+            'finish_reason': choice.get('finish_reason'), 'usage': body.get('usage'),
+            'returned_model': body.get('model'), 'provider_error': raw.get('error') or body.get('error')}
+
+
+def collected(job, plan):
+    job = Path(job)
+    rows = list(iter_jsonl(job / 'setup/samples.jsonl'))
+    expected = {r['custom_id'] for r in rows}
+    found = {}
+    paths = sorted((job / 'raw').glob('*.json')) if plan['mode'] == 'pilot' else sorted((job / 'downloads').glob('*/*.jsonl'))
+    for path in paths:
+        if plan['mode'] == 'batch':
+            state = job / 'batch_state' / f'{path.parent.name}.json'
+            info = read_json(state).get('downloads', {}).get(path.stem) if state.exists() else None
+            if info and file_hash(path) != info['sha256']:
+                raise ValueError(f'Saved result file changed: {path}')
+        records = [read_json(path)] if plan['mode'] == 'pilot' else iter_jsonl(path)
+        for raw in records:
+            cid = raw.get('custom_id')
+            if cid not in expected or cid in found:
+                raise ValueError(f'Duplicate/unexpected returned custom_id: {cid} in {path}')
+            found[cid] = {'custom_id': cid, 'raw_file': str(path.relative_to(job)),
+                          **response_record(raw, plan['labels'])}
+    return rows, found
+
+
+def report(job, retry_jobs=None):
+    job = Path(job)
+    plan = load_job(job)
+    rows, results = collected(job, plan)
+    sources_path = job / 'report/retry_sources.json'
+    if retry_jobs is None:
+        retry_jobs = read_json(sources_path) if sources_path.exists() else []
+    known_parents = {str(job.resolve())}
+    row_map = {r['custom_id']: r for r in rows}
+    for retry in retry_jobs:
+        retry = Path(retry).resolve()
+        other = load_job(retry)
+        if other['request']['parent'] not in known_parents:
+            raise ValueError('Retry report must descend from this job, in parent-first order')
+        if read_json(retry / 'setup/config.json') != read_json(job / 'setup/config.json'):
+            raise ValueError('Retry uses a different model configuration')
+        for name in ('system_prompt.txt', 'user_prompt.txt'):
+            if file_hash(retry / 'setup' / name) != file_hash(job / 'setup' / name):
+                raise ValueError('Retry uses a different prompt')
+        retry_rows, retry_results = collected(retry, other)
+        for r in retry_rows:
+            base = row_map.get(r['custom_id'])
+            if not base or any(base[k] != r[k] for k in ('question_id', 'question', 'response')):
+                raise ValueError('Retry input differs from the original question/response')
+        for cid, r in retry_results.items():
+            if cid not in results or r['resolved'] or not results[cid]['resolved']:
+                results[cid] = {**r, 'raw_file': str(retry / r['raw_file']), 'source_job': str(retry)}
+        known_parents.add(str(retry))
+    gold_path = job / 'setup/gold.jsonl'
+    gold = {r['question_id']: r for r in iter_jsonl(gold_path)} if gold_path.exists() else {}
+    counts = Counter()
+    confusion = Counter()
+    predictions, annotations, review, table = [], [], [], []
+    token_usage = Counter()
+    folder = job / 'report'
+    folder.mkdir(exist_ok=True)
+    write_json(sources_path, [str(Path(p).resolve()) for p in retry_jobs])
+    esc = lambda s: html.escape(str(s))
+    def block(title, value):
+        if not isinstance(value, str): value = json.dumps(value, ensure_ascii=False, indent=2)
+        return f'<details><summary>{esc(title)}</summary><pre>{esc(value)}</pre></details>'
+    def page(title, body):
+        return ('<!doctype html><html lang="zh"><meta charset="utf-8"><title>'+esc(title)+
+                '</title><style>body{font:16px system-ui;max-width:1250px;margin:30px auto;padding:15px}'
+                'table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:8px;text-align:left}'
+                'pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer;padding:10px}'
+                '</style><h1>'+esc(title)+'</h1>'+body+'</html>')
+    for row in rows:
+        cid, qid = row['custom_id'], row['question_id']
+        r = results.get(cid)
+        metric = None
+        state = 'pending'
+        if r:
+            counts['received'] += 1
+            counts['automated_valid'] += r['automated_valid']
+            counts['resolved'] += r['resolved']
+            counts['unresolved'] += r['automated_valid'] and not r['resolved']
+            counts['invalid'] += not r['automated_valid']
+            state = 'ok' if r['resolved'] else 'unresolved' if r['automated_valid'] else 'invalid'
+            if qid in gold and r['resolved']:
+                metric = sequence_metrics([s['action'] for s in gold[qid]['steps']],
+                                          [s['action'] for s in r['annotation']['steps']])
+                counts['compared'] += 1
+                counts['exact_sequences'] += metric['exact_sequence']
+                counts['step_count_matches'] += metric['step_count_match']
+                counts['similarity_sum'] += metric['normalized_similarity']
+                confusion.update(map(tuple, metric['aligned_pairs']))
+            predictions.append({**row, **r, 'comparison': metric})
+            if r['resolved']:
+                annotations.append({**row, **r['annotation'], 'returned_model': r['returned_model'], 'raw_file': r['raw_file']})
+            if isinstance(r.get('usage'), dict):
+                for key in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
+                    if isinstance(r['usage'].get(key), (int, float)): token_usage[key] += r['usage'][key]
+        if not r or not r['resolved'] or r['validation_warnings']:
+            review.append({'custom_id': cid, 'question_id': qid, 'row_index': row['row_index'], 'status': state,
+                           'errors': r['validation_errors'] if r else ['No returned result'],
+                           'warnings': r['validation_warnings'] if r else []})
+        exact = str(metric['exact_sequence']) if metric else '—'
+        sim = f'{metric["normalized_similarity"]:.1%}' if metric else '—'
+        table.append(f'<tr><td><a href="samples/{cid}.html">{esc(row["row_index"])}</a></td><td>{state}</td>'
+                     f'<td>{exact}</td><td>{sim}</td><td>{esc(row["question"][:130])}</td></tr>')
+        body = f'<p>question_id: {esc(qid)}; status: {state}</p>' + block('Question', row['question'])
+        if qid in gold: body += block('Existing reference steps (old mapping)', gold[qid]['steps'])
+        body += block('Model annotation and automatic checks', r or {})
+        if metric: body += block('Action sequence comparison', metric)
+        body += block('Full reference solution', row['response'])
+        atomic_text(folder / 'samples' / f'{cid}.html', page(f'Row {row["row_index"]}', body))
+    total, received = len(rows), counts['received']
+    summary = {'updated_at': now(), 'mode': plan['mode'], 'questions': total, 'received': received,
+               'pending': total-received, 'automated_valid': counts['automated_valid'],
+               'resolved': counts['resolved'], 'unresolved': counts['unresolved'], 'invalid': counts['invalid'],
+               'automated_valid_rate_received': counts['automated_valid']/received if received else None,
+               'usage_returned_by_provider': dict(token_usage), 'fewshot_overlap': plan['fewshot_overlap'],
+               'retry_jobs': [str(p) for p in retry_jobs],
+               'usage_scope': 'Selected results only; raw attempts retain additional retry usage. Not a billing total.',
+               'validation_limitations': 'Syntax and known banned terms only; verb form, semantic fidelity and complete de-lexicalization require human review.'}
+    if gold:
+        summary['agreement'] = {'reference_limitations': LIMITATION, 'compared_resolved': counts['compared'],
+                                'exact_sequences': counts['exact_sequences'],
+                                'exact_rate_received': counts['exact_sequences']/received if received else None,
+                                'exact_rate_resolved': counts['exact_sequences']/counts['compared'] if counts['compared'] else None,
+                                'step_count_matches': counts['step_count_matches'],
+                                'mean_normalized_edit_similarity_resolved': counts['similarity_sum']/counts['compared'] if counts['compared'] else None}
+    write_json(folder / 'summary.json', summary)
+    write_jsonl(folder / 'predictions.jsonl', predictions)
+    write_jsonl(folder / 'annotations.jsonl', annotations)
+    write_jsonl(folder / 'needs_review.jsonl', review)
+    csv_out = io.StringIO(newline='')
+    writer = csv.writer(csv_out)
+    writer.writerow(['reference_action', 'predicted_action', 'aligned_count'])
+    writer.writerows((a, b, n) for (a, b), n in sorted(confusion.items()))
+    atomic_text(folder / 'alignment_confusion.csv', csv_out.getvalue())
+    intro = '<p>每题链接包含原题、完整参考解答、模型输出和检查结果。动作一致率不等同于人工确认的正确率。</p>'
+    if gold: intro += '<p>'+esc(LIMITATION)+'</p>'
+    body = intro + '<pre>'+esc(json.dumps(summary, ensure_ascii=False, indent=2))+'</pre>'
+    body += '<table><tr><th>Row</th><th>Status</th><th>Exact action sequence</th><th>Edit similarity</th><th>Question</th></tr>' + ''.join(table) + '</table>'
+    atomic_text(folder / 'report.html', page('Qwen action annotation report', body))
+    print(f'REPORT {received}/{total}; resolved={counts["resolved"]}; invalid={counts["invalid"]}; {folder / "report.html"}', flush=True)
+    return summary

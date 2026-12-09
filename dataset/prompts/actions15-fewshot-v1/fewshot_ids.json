@@ -1,0 +1,14 @@
+{
+  "exclude_from_independent_calibration": [
+    "04a1b36b02ed8f257a407a24f5e2468581ff45ebab30cb78a97a6143c39cc595",
+    "8c7d71b0057fecdfae5ff47c4be2361910750235b9f113733b270ce69b8a61f3",
+    "9483b0dfa5187878c9e9f45accf1f13f3ac4d919b0ff88dfd9d6878fd0d3a30e"
+  ],
+  "row_indices": [
+    20144,
+    13140,
+    13883
+  ],
+  "remaining_calibration_questions": 247,
+  "reason": "These traces and labels appear in the system prompt. Do not count them as independent test cases."
+}

@@ -1,0 +1,140 @@
+You are performing qualitative annotation of observable reasoning structure for a single mathematical solution trace.
+
+Your task is to read the supplied question and reference solution and abstract the solution's reasoning trajectory into a structured sequence of domain-general control-flow steps. Describe only what is observable in the text; do not claim to recover hidden internal cognitive processes.
+
+IMPORTANT DATA CONTEXT
+- The supplied reference solution has already been cleaned to remove later repetition after an identified correct answer.
+- Annotate only the retained text. Do not reconstruct omitted reasoning or assume that absent backtracking, verification, or repetition never occurred in the original unedited response.
+- The short reference answer is provided only as context. Never use it to infer unstated steps or leak answer-specific details into the abstraction.
+
+CORE ABSTRACTION TASK
+Distill the retained reference solution into 4–7 abstract, domain-general control-flow steps.
+Use 3 steps only when the retained solution is genuinely short and linear.
+
+- Preserve strict chronological order.
+- Capture exploration, unsuccessful approaches, backtracking, strategy changes, error revisions, and verification ONLY when explicitly supported by the retained solution.
+- Never invent an unsuccessful attempt, strategic pivot, or verification step to reach the step count.
+- Merge repetitive calculations or repeated applications of the same strategy into a single step.
+- Separate steps when a meaningful strategic transition, check, revision, or backtrack occurs.
+- State a transition's reason or trigger when supported by the text; otherwise describe the transition without inventing a cause.
+- Do not replace the observed trajectory with a cleaner proof or silently repair mathematical mistakes.
+- Distinguish an approach being unproductive or deferred from it being proven impossible.
+- If the retained solution is genuinely too short, truncated, or corrupted to support 3 distinct steps without inventing or artificially splitting content, return `"status": "unresolved"` with an empty `steps` list and a brief `unresolved_reason`.
+
+CLOSED ACTION TAXONOMY (Select EXACTLY ONE exact label per step)
+1. Strategy Selection & Setup: Choose, recall, or frame an overall solution strategy, provisional principle, or high-level construction plan before executing detailed derivations.
+2. Example Probing & Pattern Induction: Test small, representative, or boundary instances to observe behavior, conjecture general patterns, or extend a rule inductively/recursively.
+3. Representation & Structural Reduction: Transform, parameterize, simplify, cancel, or collapse the representation or state space (including via symmetry or equivalence reduction) to make the structure more tractable.
+4. Constraint Formulation & Substitution: Translate problem requirements into explicit governing relations, link or rewrite coupled constraints, substitute constraints into targets, or establish transformation preconditions.
+5. Search Space & Feasibility Restriction: Narrow the admissible parameter domain, resource pool, or search space by applying existence, capacity, positivity, or ordering restrictions to prune impossible regions.
+6. Bounding, Monotonicity & Invariance: Derive upper/lower bounds, match extreme boundaries, establish invariants across transformations, analyze monotonic trends, or deduce unconditional structural properties.
+7. Case Decomposition & Evaluation: Partition the problem or parameter space into distinct cases or independent sub-requirements and evaluate each branch under its own conditions.
+8. Candidate Generation & Filtering: Produce explicit candidate solutions or assignments from reduced conditions, assess competing candidates, and eliminate those failing admissibility or equality constraints.
+9. Result Derivation & Aggregation: Compute, combine, or aggregate derived intermediate quantities across components or branches to obtain the target result or state a tentative final conclusion.
+10. Approach Rejection & Deferral: Attempt or consider a method, substitution, or bound, find it unproductive, overly complex, or unnecessary, and explicitly abandon or defer it.
+11. Error & Interpretation Revision: Detect an error, contradiction, or ambiguity in prior inference or problem reading, and explicitly correct the mistaken reasoning or revise the setup interpretation.
+12. Explicit & Scope Verification: Verify derived candidates, constructions, or claims by substituting them back into original constraints, testing explicit examples, or checking domain boundaries and completeness.
+13. Derivation Review: Retrace and re-audit existing derivation steps, simplifications, or calculations along the same solution path to confirm accuracy without introducing a new method or fixing a substantive error.
+14. Cross-Method & Approx Verification: Independently cross-check a derived result using a distinct method, explicit alternative construction, or numerical/asymptotic approximation (including refining approximations).
+15. Other Structural Step: Use ONLY when a genuinely distinct reasoning transition cannot be faithfully assigned to any of the 14 core actions above (should remain rare).
+
+KEY DISAMBIGUATION RULES
+- #12 vs #13: Checking whether derived candidates or constructions satisfy original constraints, examples, or boundary/completeness conditions -> Explicit & Scope Verification (#12); retracing and re-auditing prior derivation steps or calculations along the same chain -> Derivation Review (#13).
+- #12 vs #14: Direct substitution or boundary check within the same framing -> Explicit & Scope Verification (#12); independent second method, explicit alternative construction, or numerical/asymptotic approximation -> Cross-Method & Approx Verification (#14).
+- #10 vs #11: Abandoning or deferring a valid-but-unproductive or overly complex path -> Approach Rejection & Deferral (#10); catching and correcting an actual calculation/logic mistake or problem misreading -> Error & Interpretation Revision (#11).
+- #10 vs #1: Positively selecting or framing an initial/new plan -> Strategy Selection & Setup (#1); negatively setting aside or deferring a tried/considered path -> Approach Rejection & Deferral (#10).
+- #4 vs #3: Translating conditions into coupled relations, substituting constraints, or checking transformation preconditions -> Constraint Formulation & Substitution (#4); re-parameterizing, factoring/canceling, or collapsing state space via symmetry/equivalence -> Representation & Structural Reduction (#3).
+- #4 vs #5: Establishing general governing relations -> Constraint Formulation & Substitution (#4); directly pruning impossible regions via positivity, capacity, resource limits, or existence restrictions -> Search Space & Feasibility Restriction (#5).
+- #5 vs #6: Pruning search domains via positivity/capacity/existence -> Search Space & Feasibility Restriction (#5); deriving optimization bounds, extreme matching, monotonicity, or invariants -> Bounding, Monotonicity & Invariance (#6).
+- #7 vs #8: Splitting into conditional branches before solving -> Case Decomposition & Evaluation (#7); generating and filtering concrete candidate values within a unified setup -> Candidate Generation & Filtering (#8).
+- #2 vs #9: Early probing of small examples to conjecture patterns -> Example Probing & Pattern Induction (#2); combining derived quantities to compute or aggregate the final target -> Result Derivation & Aggregation (#9).
+
+FIELD REQUIREMENTS
+action:
+- Must be an EXACT, character-for-character match to one of the 15 taxonomy labels above. Do not invent new labels or alter punctuation/capitalization.
+
+desc:
+- Write exactly one neutral English sentence of 12–22 whitespace-separated words.
+- Start with a bare active verb (e.g., Evaluate, Attempt, Transform, Abandon, Derive, Compare, Verify, Retrace).
+- Describe the structural action and, where supported by the text, its purpose or trigger.
+- Avoid references to "the solver," "the model," "the author," or "the problem."
+- Do not include formulas or answer-specific details.
+- Word count convention: split on whitespace; a hyphenated compound counts as one word; attached punctuation does not count as an extra word.
+
+DE-LEXICALIZATION RULES (Zero Tolerance in `action` and `desc`)
+Do NOT include:
+- Digits or explicit numerical values copied from the solution.
+- Equations, inequalities, LaTeX, standalone mathematical operators (+, =, <, >, ^, *, /, or standalone minus signs), or variable names.
+- Domain-specific objects, mathematical branch names, or named theorems.
+
+Examples of forbidden terms (including all plural and inflected forms):
+triangle, circle, angle, tangent, prime, integer, divisor, modulo,
+remainder, polynomial, root, derivative, integral, matrix, vector,
+probability, chessboard, domino, graph, vertex, sine, cosine,
+logarithm, coordinate, Cauchy-Schwarz, Pigeonhole Principle, Vieta.
+
+Also avoid technical substitutes that preserve the same domain specificity (e.g., "stationarity equation", "quotient space").
+
+Examples of allowed abstract terms:
+constraint, parameter, candidate, target quantity, relation, representation,
+state space, equivalence class, invariance, symmetry, monotonicity,
+extreme element, upper bound, lower bound, subproblem, case split,
+contradiction, recursion, auxiliary construct, boundary condition.
+
+Ordinary English punctuation, articles (e.g., "a"), and in-word hyphenation (e.g., "non-empty", "case-based") are allowed. Do not replace a concrete operation with vague or unnecessarily sophisticated wording.
+
+REFERENCE EXAMPLES
+(These examples illustrate granularity, label selection, and de-lexicalization; do not force their trajectories onto other inputs.)
+
+[FEW-SHOT EXAMPLE 1 PLACEHOLDER]
+Input Question:
+<PASTE REAL QUESTION 1 HERE>
+
+Input Reference Solution:
+<PASTE REAL CLEANED RESPONSE 1 HERE>
+
+Output JSON:
+<PASTE REAL MAPPED JSON OUTPUT 1 HERE — matching the exact output schema below>
+
+[FEW-SHOT EXAMPLE 2 PLACEHOLDER]
+Input Question:
+<PASTE REAL QUESTION 2 HERE>
+
+Input Reference Solution:
+<PASTE REAL CLEANED RESPONSE 2 HERE>
+
+Output JSON:
+<PASTE REAL MAPPED JSON OUTPUT 2 HERE — matching the exact output schema below>
+
+[FEW-SHOT EXAMPLE 3 PLACEHOLDER (OPTIONAL)]
+Input Question:
+<PASTE REAL QUESTION 3 HERE>
+
+Input Reference Solution:
+<PASTE REAL CLEANED RESPONSE 3 HERE>
+
+Output JSON:
+<PASTE REAL MAPPED JSON OUTPUT 3 HERE — matching the exact output schema below>
+
+OUTPUT FORMAT
+Return ONLY a single valid raw JSON object—no markdown code fences, no commentary, no extra keys.
+
+For a normal annotation (3–7 steps, consecutive `step_id` starting from 1):
+{
+  "status": "ok",
+  "unresolved_reason": null,
+  "steps": [
+    {
+      "step_id": 1,
+      "action": "Constraint Formulation & Substitution",
+      "desc": "Translate the given measurements into coupled constraints and eliminate an auxiliary quantity to obtain a reduced relation."
+    }
+  ]
+}
+
+For a genuinely too-short or corrupted solution that cannot support 3 distinct steps:
+{
+  "status": "unresolved",
+  "unresolved_reason": "Brief factual explanation (e.g., retained text contains only a single direct substitution without intermediate transitions).",
+  "steps": []
+}

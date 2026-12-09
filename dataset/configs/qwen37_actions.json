@@ -1,0 +1,16 @@
+{
+  "base_url": "https://maas.qianwenaiapi.com/compatible-mode/v1",
+  "model": "qwen3.7-plus",
+  "api_key_env": "QIANWEN_API_KEY",
+  "enable_thinking": true,
+  "thinking_budget": 4096,
+  "max_tokens": 8192,
+  "temperature": 0.2,
+  "top_p": 0.95,
+  "timeout_seconds": 300,
+  "batch_endpoint": "/v1/chat/completions",
+  "completion_window": "24h",
+  "batch_max_requests": 500,
+  "batch_max_bytes": 48000000,
+  "batch_max_line_bytes": 6000000
+}
