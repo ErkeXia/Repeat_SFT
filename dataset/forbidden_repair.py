@@ -222,7 +222,8 @@ def read_reply(raw, out):
             content, reasoning = ''.join(texts), ''.join(thoughts)
     return {'content': content, 'reasoning_content': reasoning, 'finish_reason': choice.get('finish_reason'),
             'returned_model': body.get('model'), 'usage': body.get('usage'),
-            'provider_error': raw.get('error'), 'http_status': (raw.get('response') or {}).get('status_code')}
+            'provider_error': raw.get('error') or body.get('error'),
+            'http_status': (raw.get('response') or {}).get('status_code')}
 
 
 def result_record(row, raw, labels, out):

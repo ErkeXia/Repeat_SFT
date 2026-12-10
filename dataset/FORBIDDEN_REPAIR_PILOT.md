@@ -1,5 +1,7 @@
 # 仅禁词样本：抽 30 道测试新的描述修复 prompt
 
+要把同一 prompt 用于全部仅禁词题目、最多两轮文件 Batch 修复并合并所有 valid/invalid，使用 [FORBIDDEN_REPAIR_ALL.md](FORBIDDEN_REPAIR_ALL.md) 中的 `dataset/repair_forbidden_all.py`。
+
 入口：`dataset/repair_forbidden_pilot.py`。它直接读取已完成的 5000 条父任务报告，允许 `the problem` 后重新检查，导出所有**仅存在 forbidden_terms 错误**的题目，再用固定 seed 随机抽取 30 道试修复。也可以读取之前导出的 `actions15-selected5000-allow-problem-v1` 目录。
 
 原始标注、旧修复请求、旧报告不修改，不查询旧 Batch，不重新标注 5000 道题。本次 30 道使用 streaming Chat Completions，默认并发 2；不会自动把其余候选送去修复。此入口使用新的 prompt 和 steps-only 协议，旧的 `annotate_actions.py` 文件 Batch 任务仍按其原协议运行。

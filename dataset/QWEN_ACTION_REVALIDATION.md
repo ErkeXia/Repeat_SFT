@@ -122,3 +122,7 @@ python -B -u dataset/partition_action_annotations.py \
 新的定向修复入口是 `dataset/repair_forbidden_pilot.py`，使用 steps-only prompt，只修改被指出的 `desc`。可直接读取已完成的父报告，或上述离线导出目录；保存全部仅禁词候选、随机抽取的 30 题、完整模型回复和逐步骤对照报告，提供 `--thinking on/off`。
 
 具体命令、输出文件和参数兼容性说明见 [FORBIDDEN_REPAIR_PILOT.md](FORBIDDEN_REPAIR_PILOT.md)。此小试跑不自动修复全部剩余题目，也不查询或恢复旧文件 Batch。
+
+## 全量仅禁词修复与最终合集
+
+使用 [FORBIDDEN_REPAIR_ALL.md](FORBIDDEN_REPAIR_ALL.md) 的 `dataset/repair_forbidden_all.py`：最多两轮文件 Batch，第二轮仅接收第一轮最新结果仍只有禁词问题的题目。最终合并原本 valid、放宽规则后 valid、修改后 valid，另存全部 invalid，并报告二者题数；旧报告保留。
