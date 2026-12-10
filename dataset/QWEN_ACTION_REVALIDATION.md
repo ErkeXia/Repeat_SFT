@@ -84,3 +84,35 @@ python -B -m unittest dataset.tests.test_action_annotation \
 ```
 
 测试使用模拟 API，覆盖规则版本隔离、首轮原始结果复用、旧修复状态不干扰新流程、只修复必要项、保护步骤结构、一条命令执行与恢复、拒绝重发完整标注以及原始文件不被覆盖。
+
+## 修复结束后：允许 `the problem`，合并可用标注
+
+使用父任务 **5000 条最终选中的标注**（`report/predictions.jsonl`），只取消 `the problem` 这一项叙述表达限制，大小写不敏感。`the solver`、`the model`、`the author` 及其他禁词、长度、标点、API/结构等检查继续保留。标注文字、action、步骤和原题/解答都不改写。
+
+```bash
+python -B -u dataset/partition_action_annotations.py \
+  --job runs/actions15-qwen37-selected5000-recheck-v1 \
+  --out artifacts/actions15-selected5000-allow-problem-v1
+```
+
+这是纯离线整理，不需要 API Key、GPU，也不提交修复请求。无需查询旧 Batch 或重建原报告。终端直接显示原本可用、新增可用、合并可用、剩余数量及各类剩余问题。默认确认输入为完整 5000 题；不会误把某轮 3618 条修复结果当作全体。
+
+输出目录为 `/data/repeat_sft/artifacts/actions15-selected5000-allow-problem-v1/`：
+
+| 文件 | 内容 |
+|---|---|
+| `usable_annotations.jsonl` | 原本可用 + 取消 `the problem` 后可用的合并集合，保留完整题目、参考解答、steps/action/desc 和原始 annotation JSON |
+| `accepted_the_problem.jsonl` | 本次仅因放宽这一项而新增可用的子集 |
+| `remaining.jsonl` | 全部剩余记录，含具体报错、原始回答、此前校验及修复历史 |
+| `remaining_by_reason/forbidden_only.jsonl` | 只剩禁词问题 |
+| `remaining_by_reason/forbidden_and_other_description.jsonl` | 禁词与其他描述问题并存 |
+| `remaining_by_reason/other_description.jsonl` | 其他叙述表达、长度、标点、数字/公式等描述问题 |
+| `remaining_by_reason/api_or_structure.jsonl` | API、JSON、结构、输出不完整或受保护字段被改动等问题，可能同时含描述错误 |
+| `remaining_by_reason/unresolved.jsonl` | 格式合法但模型返回 unresolved 的记录，不混入可用集合 |
+| `summary.json` | 精确数量、各类错误涉及的题数、剩余禁词及叙述表达频次 |
+| `index.csv` | 5000 道题各自的去向和问题类型，方便筛选 |
+| `manifest.json`、`code/` | 输入/输出哈希、采用的规则和代码快照 |
+
+五个剩余分组互斥，数量相加等于 `remaining_total`；错误类型和词的统计按题去重，但不同类型之间可以重叠。如果一句话同时有 `the problem` 和 `quadratic`，只取消前者，仍留在待处理组。被旧修复流程拒绝的候选不会因为这次放宽而被偷偷选入。
+
+原报告保留原规则，新的接受规则写在导出目录的 manifest/summary 中。再次运行同一命令会验证并复用相同快照；输入变动时需使用新的输出目录，不覆盖之前导出的数据。

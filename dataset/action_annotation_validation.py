@@ -21,17 +21,20 @@ FORBIDDEN = {
 FORBIDDEN[RELAXED] = FORBIDDEN[SEGMENTS]
 
 
-def validation_rules(schema):
+def validation_rules(schema, *, allow_problem=False):
     """Machine-readable rules frozen/reported alongside each annotation view."""
     return {'schema': schema, 'check_start_quote': schema == SEGMENTS,
             'segments_required': schema == SEGMENTS,
             'description_min_words': 1 if schema == RELAXED else 12,
             'description_max_words': 50 if schema == RELAXED else 22,
             'single_sentence_required': schema != LEGACY,
-            'forbidden_terms_version': SEGMENTS if schema == RELAXED else schema}
+            'forbidden_terms_version': SEGMENTS if schema == RELAXED else schema,
+            'allow_the_problem': allow_problem,
+            'forbidden_narrator_references': ['the solver', 'the model', 'the author'] +
+                                           ([] if allow_problem else ['the problem'])}
 
 
-def validate_annotation(content, labels, reference=None, schema=LEGACY):
+def validate_annotation(content, labels, reference=None, schema=LEGACY, *, allow_problem=False):
     if schema not in FORBIDDEN:
         raise ValueError(f'Unsupported annotation schema: {schema}')
     structural, descriptions, warnings = [], [], []
@@ -118,7 +121,8 @@ def validate_annotation(content, labels, reference=None, schema=LEGACY):
         found = list(dict.fromkeys(m.group() for m in FORBIDDEN[schema].finditer(desc)))
         if found:
             issue('forbidden_terms', f'forbidden terms {found}', found=found)
-        found = list(dict.fromkeys(re.findall(r'\bthe (?:solver|model|author|problem)\b', desc, re.I)))
+        narrator_pattern = r'\bthe (?:solver|model|author)\b' if allow_problem else r'\bthe (?:solver|model|author|problem)\b'
+        found = list(dict.fromkeys(re.findall(narrator_pattern, desc, re.I)))
         if found:
             issue('narrator_reference', f'forbidden narrator reference: {found}', found=found)
         if not re.fullmatch(r'[^.!?\n]+[.]', desc.strip()):
