@@ -54,9 +54,12 @@ def main():
                    help='Only after confirming with the platform that an ambiguous submission created no batch')
     s.add_argument('--adopt', action='append', default=[], metavar='REPAIRS/ROUND/PART=BATCH_ID',
                    help='Collect a known existing Batch ID; validate its input file and never submit replacements')
-    s = sub.add_parser('revalidate', help='Offline: reuse saved annotations in a NEW run, ignore start quotes, allow 1-50 desc words')
-    s.add_argument('--job', required=True, help='Source annotation job with saved provider outputs')
+    s = sub.add_parser('revalidate', help='Reuse saved first-pass annotations; optionally repair descriptions in a NEW run')
+    s.add_argument('--job', required=True, help='Original annotation job; old repairs/retries are ignored')
     s.add_argument('--out', required=True, help='Separate output directory; source reports remain unchanged')
+    s.add_argument('--repair', action='store_true', help='After offline revalidation, submit only remaining description errors for repair')
+    s.add_argument('--wait', action='store_true', help='With --repair, wait for the new repair batches to finish')
+    s.add_argument('--poll-seconds', type=int, default=60)
     s = sub.add_parser('retry-batch', help='Offline: prepare a NEW file Batch job containing only unresolved/invalid/missing rows')
     s.add_argument('--job', required=True)
     s.add_argument('--out', required=True)
@@ -91,12 +94,10 @@ def main():
             collect_existing(out, pipeline.check_stop, args.wait, args.poll_seconds, args.confirm_unsubmitted,
                              adopts=dict(pair.split('=', 1) for pair in args.adopt))
         elif args.command == 'revalidate':
-            with Pipeline(source_job) as source_lock:
-                def check_stop():
-                    pipeline.check_stop()
-                    source_lock.check_stop()
-                revalidate(source_job, out, check_stop)
+            revalidate(source_job, out, pipeline.check_stop)
             report(out)
+            if args.repair:
+                run_description_repairs(out, pipeline.check_stop, args.wait, args.poll_seconds)
         else:
             plan = load_job(out)
             if plan['mode'] != 'batch': raise ValueError('Use pilot --retry-failed for pilot jobs')

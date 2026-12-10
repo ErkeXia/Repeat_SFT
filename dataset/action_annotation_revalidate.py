@@ -48,31 +48,30 @@ def submission_issue(job, part):
 
 
 def revalidate(job, out, check_stop=lambda: None):
-    """Snapshot selected saved raw results and compare rules without touching source reports."""
-    from dataset.action_annotation import ROOT, load_job, response_record, results_with_retries
-    from dataset.action_annotation_api import require_collected_terminal
-    from dataset.action_annotation_repair import overlay_repairs
+    """Read only the saved first-pass responses; old repairs/retries are independent."""
+    from dataset.action_annotation import ROOT, collected, load_job, response_record
     job, out = Path(job).resolve(), Path(out).resolve()
     if job == out or job.is_relative_to(out) or out.is_relative_to(job):
         raise ValueError('Use a separate sibling --out; source evidence must stay intact')
     plan = load_job(job)
-    if plan['mode'] != 'batch' or plan.get('task') == 'description_repair':
-        raise ValueError('Revalidate the original file-Batch annotation job, not an individual repair round')
-    request = {'source_job': str(job), 'source_job_id': plan['job_id'], 'annotation_schema': RELAXED}
+    if plan['mode'] != 'batch' or plan.get('task', 'annotation') != 'annotation':
+        raise ValueError('Use the original file-Batch annotation job as the first-pass source')
+    request = {'source_job': str(job), 'source_job_id': plan['job_id'], 'annotation_schema': RELAXED,
+               'source_selection': 'first-pass'}
     if (out / 'setup/manifest.json').exists():
         existing = load_job(out)
         if existing.get('task') != 'revalidation' or existing['request'] != request:
-            raise ValueError('Existing output has different inputs; choose a new --out')
+            raise ValueError('Existing output has different inputs/source selection; choose a new --out')
         print('Reusing the frozen revalidation snapshot; later source results require a new --out.', flush=True)
         return existing
     if (out / 'setup').exists():
         raise ValueError('Incomplete setup exists; retain it and choose a new --out')
-    for part in plan['parts']:
-        require_collected_terminal(job, part)
-    rows, initial, selected, _ = results_with_retries(job, plan)
-    selected, histories = overlay_repairs(job, plan, rows, selected)
-    unsettled = [issue for source, other in existing_jobs(job)
-                 for part in other['parts'] if (issue := submission_issue(source, part))]
+    # collected() checks saved response IDs and local file hashes. No remote status is
+    # required, and no old repairs/ or report/retry_sources.json is opened.
+    rows, selected = collected(job, plan)
+    if len(selected) != len(rows):
+        raise ValueError(f'Found {len(selected)}/{len(rows)} saved first-pass responses. '
+                         'The requested full set is not present locally; no API request was made.')
 
     # Read each provider file only once. Keep the returned JSON content and API metadata unchanged.
     wanted = defaultdict(set)
@@ -119,16 +118,16 @@ def revalidate(job, out, check_stop=lambda: None):
                            'new_valid': new['automated_valid'] if new else None,
                            'old_errors': old['validation_errors'] if old else ['No returned result'],
                            'new_errors': new['validation_errors'] if new else ['No returned result'],
-                           'source': provenance.get(cid), 'source_repair_history': histories.get(cid, [])})
+                           'source': provenance.get(cid), 'source_repair_history': []})
     summary = {k: counters[k] for k in ('old_invalid', 'new_invalid', 'became_valid', 'became_invalid', 'repair_eligible')}
     summary.update(source_job=str(job), source_job_id=plan['job_id'],
                    old_schema=plan.get('annotation_schema', 'legacy-v1'), new_schema=RELAXED,
                    received=len(selected), missing=len(rows)-len(selected),
-                   original_first_pass_received=len(initial),
-                   original_first_pass_invalid=sum(not r['automated_valid'] for r in initial.values()),
-                   already_saved_repair_questions=sum(any(h['accepted'] for h in hs) for hs in histories.values()),
-                   unsettled_source_repairs=unsettled,
-                   scope='Same selected saved text under old/new rules, before any new description repair.')
+                   original_first_pass_received=len(selected),
+                   original_first_pass_invalid=sum(not r['automated_valid'] for r in selected.values()),
+                   already_saved_repair_questions=0, source_selection='first-pass',
+                   existing_repairs_ignored=True,
+                   scope='Saved original first-pass annotations under old/new rules; old repairs and retries are not used.')
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.revalidate-', dir=out) as temp:
         stage = Path(temp)
@@ -161,7 +160,4 @@ def revalidate(job, out, check_stop=lambda: None):
     print(f'REVALIDATED {len(selected)}/{len(rows)} saved annotations: '
           f'old_invalid={summary["old_invalid"]}; new_invalid={summary["new_invalid"]}; '
           f'description_repair_eligible={summary["repair_eligible"]}; no API requests made.', flush=True)
-    if unsettled:
-        print('Earlier submissions are unresolved. The report is available, but new paid repairs are blocked; '
-              'collect-existing on the source, then revalidate into a new output directory.', flush=True)
     return result

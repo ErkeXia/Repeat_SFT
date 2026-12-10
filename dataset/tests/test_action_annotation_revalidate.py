@@ -9,7 +9,7 @@ from dataset.action_annotation_revalidate import revalidate
 from dataset.action_annotation_validation import RELAXED, SEGMENTS, validate_annotation
 from dataset.tests import test_action_annotation as fixtures
 from dataset.tests.test_action_annotation import BatchClient, LABELS, QUOTES, annotation, raw
-from recipe.common import file_hash, iter_jsonl, read_json
+from recipe.common import file_hash, iter_jsonl, read_json, write_json
 
 GOOD = annotation()['steps'][0]['desc']
 BAD = GOOD.replace('available relations', 'quadratic denominator')
@@ -111,7 +111,7 @@ class RevalidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'separate sibling'):
             revalidate(source, source)
 
-    def test_reuse_completed_old_repairs_and_count_separately_from_new_repairs(self):
+    def test_first_pass_is_used_even_if_old_repairs_already_finished(self):
         def original(i, cid):
             obj = annotation()
             if i == 0: obj['steps'][0]['desc'] = BAD
@@ -121,14 +121,15 @@ class RevalidationTests(unittest.TestCase):
         out = self.root / 'relaxed'
         plan = revalidate(source, out)
         self.assertEqual(plan['revalidation']['original_first_pass_invalid'], 1)
-        self.assertEqual(plan['revalidation']['old_invalid'], 0)
-        self.assertEqual(plan['revalidation']['already_saved_repair_questions'], 1)
+        self.assertEqual(plan['revalidation']['old_invalid'], 1)
+        self.assertEqual(plan['revalidation']['already_saved_repair_questions'], 0)
+        self.assertEqual(plan['request']['source_selection'], 'first-pass')
         before = client.creates
         repair.run_description_repairs(out, lambda: None, client=client)
-        self.assertEqual(client.creates, before)
-        self.assertEqual(a.report(out)['description_repair']['repaired_questions'], 0)
+        self.assertEqual(client.creates, before + 1)
+        self.assertEqual(a.report(out)['description_repair']['repaired_questions'], 1)
 
-    def test_lost_old_submission_collected_without_creating_then_reused(self):
+    def test_ambiguous_old_submission_does_not_block_or_get_queried(self):
         def original(i, cid):
             obj = annotation()
             if i == 0: obj['steps'][0]['desc'] = BAD
@@ -137,18 +138,19 @@ class RevalidationTests(unittest.TestCase):
         client.fail_after_create = True
         with self.assertRaisesRegex(RuntimeError, 'intent saved'):
             repair.run_description_repairs(source, lambda: None, client=client)
-        blocked = self.root / 'before-collection'
-        revalidate(source, blocked)
-        self.assertEqual(len(a.report(blocked)['revalidation']['unsettled_source_repairs']), 1)
+        out = self.root / 'independent'
+        revalidate(source, out)
+        self.assertTrue(a.report(out)['revalidation']['existing_repairs_ignored'])
         before = client.creates, client.uploads
-        with self.assertRaisesRegex(RuntimeError, 'No new repair'):
-            repair.run_description_repairs(blocked, lambda: None, client=client)
-        self.assertTrue(api.collect_existing(source, lambda: None, client=client))
+        original_files = {p: file_hash(p) for p in source.rglob('*') if p.is_file()}
+        fresh = BatchClient()
+        with patch.object(client.batches, 'list', side_effect=AssertionError('Do not inspect old submissions')), \
+             patch.object(api, 'collect_existing', side_effect=AssertionError('No collect-existing dependency')):
+            repair.run_description_repairs(out, lambda: None, client=fresh)
         self.assertEqual((client.creates, client.uploads), before)
-        out = self.root / 'after-collection'
-        plan = revalidate(source, out)
-        self.assertEqual(plan['revalidation']['unsettled_source_repairs'], [])
-        self.assertEqual(plan['revalidation']['new_invalid'], 0)
+        self.assertEqual(fresh.creates, 1)
+        self.assertEqual(a.report(out)['resolved'], 12)
+        self.assertEqual({p: file_hash(p) for p in original_files}, original_files)
 
     def test_zero_lookup_does_not_automatically_resubmit(self):
         def original(i, cid):
@@ -166,7 +168,7 @@ class RevalidationTests(unittest.TestCase):
                              confirm_unsubmitted=['repairs/round-01/part-0001'])
         self.assertEqual((client.creates, client.uploads), before)
         out = self.root / 'after-confirmed-empty'
-        self.assertEqual(revalidate(source, out)['revalidation']['unsettled_source_repairs'], [])
+        self.assertTrue(revalidate(source, out)['revalidation']['existing_repairs_ignored'])
         repair.run_description_repairs(out, lambda: None, client=client)
         self.assertEqual(a.report(out)['resolved'], 12)
 
@@ -185,7 +187,8 @@ class RevalidationTests(unittest.TestCase):
             api.collect_existing(source, lambda: None, client=client,
                                  adopts={'repairs/round-01/part-0001': remote_id})
         self.assertEqual((client.creates, client.uploads), before)
-        self.assertEqual(revalidate(source, self.root / 'adopted')['revalidation']['new_invalid'], 0)
+        # Optional old-job collection still works, but new revalidation always uses the original response.
+        self.assertEqual(revalidate(source, self.root / 'adopted')['revalidation']['new_invalid'], 1)
 
     def test_relaxed_repairs_still_reject_deletion_of_original_segments(self):
         def original(i, cid):
@@ -212,7 +215,7 @@ class RevalidationTests(unittest.TestCase):
 
     def test_import_requires_original_results_downloaded_and_cli_is_offline(self):
         source, _ = self.prepare()
-        with self.assertRaisesRegex(ValueError, 'terminal status'):
+        with self.assertRaisesRegex(ValueError, '0/12 saved first-pass responses'):
             revalidate(source, self.root / 'not-ready')
         api.run_batch(source, lambda: None, client=BatchClient())
         from dataset.annotate_actions import main
@@ -221,6 +224,54 @@ class RevalidationTests(unittest.TestCase):
              patch.object(api, 'make_client', side_effect=AssertionError('Unexpected API')):
             main()
         self.assertEqual(read_json(out / 'report/summary.json')['resolved'], 12)
+
+    def test_legacy_repairs_and_retry_metadata_are_not_opened(self):
+        source, plan, _ = self.completed()
+        old_manifest = source / 'repairs/round-02/setup/manifest.json'
+        old_manifest.parent.mkdir(parents=True)
+        old_manifest.write_text('broken old repair metadata', encoding='utf-8')
+        write_json(source / 'report/retry_sources.json', [str(self.root / 'missing-old-retry')])
+        for part in plan['parts']:
+            state = read_json(api.state_path(source, part))
+            state.pop('remote')  # Saved responses and their hashes suffice; remote status is not required.
+            write_json(api.state_path(source, part), state)
+        original_files = {p: file_hash(p) for p in source.rglob('*') if p.is_file()}
+        out = self.root / 'offline-first-pass'
+        with patch.object(api, 'make_client', side_effect=AssertionError('No API')):
+            new = revalidate(source, out)
+            self.assertEqual(a.report(out)['resolved'], 12)
+        self.assertEqual(new['revalidation']['received'], 12)
+        self.assertEqual({p: file_hash(p) for p in original_files}, original_files)
+
+    def test_single_command_revalidates_repairs_and_resumes_without_old_collection(self):
+        def original(i, cid):
+            obj = annotation()
+            if i == 0: obj['steps'][0]['desc'] = BAD
+            return raw(cid, json.dumps(obj))
+        source, _, _ = self.completed(original)
+        from dataset.annotate_actions import main
+        out = self.root / 'single-command'
+        client = BatchClient()
+        command = ['annotate_actions.py', 'revalidate', '--job', str(source), '--out', str(out), '--repair', '--wait']
+        with patch('sys.argv', command), patch.object(api, 'make_client', return_value=client), \
+             patch('dataset.annotate_actions.collect_existing', side_effect=AssertionError('Not needed')):
+            main()
+            counts = client.creates, client.uploads, client.downloads
+            main()
+        self.assertEqual((client.creates, client.uploads, client.downloads), counts)
+        self.assertEqual(client.creates, 1)
+        summary = read_json(out / 'report/summary.json')
+        self.assertEqual(summary['resolved'], 12)
+        self.assertEqual(summary['description_repair']['repaired_questions'], 1)
+
+    def test_existing_snapshot_with_different_source_selection_is_not_reused(self):
+        source, _, _ = self.completed()
+        out = self.root / 'previous-view'
+        plan = revalidate(source, out)
+        plan['request'].pop('source_selection')
+        write_json(out / 'setup/manifest.json', plan)
+        with self.assertRaisesRegex(ValueError, 'different inputs/source selection'):
+            revalidate(source, out)
 
 
 if __name__ == '__main__':

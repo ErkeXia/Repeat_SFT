@@ -92,12 +92,6 @@ def run_description_repairs(job, check_stop, wait_all=False, poll_seconds=60, cl
     plan = load_job(job)
     if plan['mode'] != 'batch' or plan.get('task') == 'description_repair':
         raise ValueError('Description repair must start from the original file-Batch annotation job')
-    unsettled = plan.get('revalidation', {}).get('unsettled_source_repairs', [])
-    if unsettled:
-        raise RuntimeError('Earlier repair submissions were unresolved when this snapshot was created. '
-                           'No new repair was submitted. Run collect-existing --job SOURCE --wait, then '
-                           'revalidate into a NEW --out to include any already-paid results. See '
-                           'report/summary.json -> revalidation.unsettled_source_repairs.')
     for part in plan['parts']:
         require_collected_terminal(job, part)
     rounds = plan.get('description_repair_max_rounds', 0)

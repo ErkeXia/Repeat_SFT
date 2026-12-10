@@ -1,6 +1,6 @@
 # 复用 5000 条标注：放宽校验，再修复描述
 
-这套流程复用已保存的 Qwen annotation，不重新请求 5000 条完整标注。新目录采用 `relaxed-v3` 校验；旧任务的规则、原始响应和报告保留。
+这套流程直接提取首轮已保存的 5000 条 Qwen annotation，按 `relaxed-v3` 规则重判 valid/invalid，再修复剩余描述问题。旧任务的原始响应和报告保留，旧修复轮次不参与本次流程。
 
 ## 新规则
 
@@ -14,7 +14,7 @@
 
 ## 在 VM 上运行
 
-在仓库根目录 `git pull`，激活此前装有 `openai` 的环境，并确保 `QIANWEN_API_KEY` 已设置。下面的相对运行路径按现有约定映射到 `/data/repeat_sft/`。
+在仓库根目录 `git pull`，激活此前装有 `openai` 的环境，并确保 `QIANWEN_API_KEY` 已设置。相对运行路径按现有约定映射到 `/data/repeat_sft/`。
 
 ```bash
 source /data/repeat_sft/venvs/qwen-annotation/bin/activate
@@ -22,76 +22,43 @@ mountpoint -q /data || { echo '/data 未挂载'; exit 1; }
 mkdir -p /data/repeat_sft/logs
 ```
 
-### 1. 先核对上次停止时的旧修复提交
-
-之前的报错是修复 Batch 提交中断或被拒绝。提交回执丢失时，平台可能已接收任务。这个新命令只核对已有任务、等待并下载已有结果：**不会上传新请求文件或创建新 Batch，也不会启动尚未提交的旧修复分片**。已收齐的部分会跳过。
+直接执行下面一条后台命令，依次完成提取、重验、描述修复和报告。**不需要执行 `collect-existing`，不需要查询或恢复旧修复任务。** 即使旧 `repairs/round-02` 留有提交错误，也不会影响此流程。
 
 ```bash
-python -B -u dataset/annotate_actions.py collect-existing \
+nohup python -B -u dataset/annotate_actions.py revalidate \
   --job runs/actions15-qwen37-selected5000-v2 \
-  --wait
+  --out runs/actions15-qwen37-selected5000-recheck-v1 \
+  --repair --wait \
+  >> /data/repeat_sft/logs/actions15-qwen37-selected5000-recheck-v1.log 2>&1 < /dev/null &
+echo "修复 PID=$!"
+tail -n 30 -f /data/repeat_sft/logs/actions15-qwen37-selected5000-recheck-v1.log
 ```
 
-如果发现一个已存在的修复 Batch，会自动接续并下载；如果所有已提交部分都已收齐，不需要 API 调用。下载会补入旧任务的 `downloads/`，更新其提交状态，但不重写旧报告或已有响应。
+程序先读取旧任务 `downloads/` 下的首轮原始响应，检查题目 ID、文件完整性和返回数量。不会读取旧 `repairs/`、旧重试报告，或请求旧 Batch 的状态。若已保存的响应不足预期数量，会明确报告 `N/5000`，不把部分结果当成完整 5000 条。
 
-如果显示 `ambiguous (0 matches)`，命令会停止，避免未知提交状态下重复付费。先在平台检查对应任务：
+提取和重验不调用 API、不需要 GPU，立即生成修复前报告。随后只对仍有描述错误的条目发送新的文件 Batch，内容是原 annotation JSON 和精准报错。已通过的样本不发送，不重新划分 5000 条原解答的步骤。
 
-- **平台确认未创建**后，使用错误中给出的分片名（以下为例）：
+中断后重复同一条命令即可：复用新目录的输入快照和已保存结果，继续本次修复任务。新任务自身仍有恢复和防重复提交机制。两轮后仍不合规的记录留给人工检查。相同 `--out` 不覆盖输入；之前按“合并旧修复结果”方式创建的目录不能混用，本例特意使用新的 `recheck-v1` 目录。
 
-  ```bash
-  python -B -u dataset/annotate_actions.py collect-existing \
-    --job runs/actions15-qwen37-selected5000-v2 --wait \
-    --confirm-unsubmitted repairs/round-01/part-0001
-  ```
-
-- **平台能看到 Batch ID**但列表接口未找到时，绑定已有 ID 并收取，不重提：
-
-  ```bash
-  python -B -u dataset/annotate_actions.py collect-existing \
-    --job runs/actions15-qwen37-selected5000-v2 --wait \
-    --adopt repairs/round-01/part-0001=batch-替换为实际ID
-  ```
-
-不要与旧目录的 `batch` / `repair-descriptions` 同时执行；文件锁会拒绝并发写入。
-
-### 2. 离线重验，立即查看新 valid/invalid 数量
+如果只想先离线看数量，去掉 `--repair --wait`：
 
 ```bash
 python -B -u dataset/annotate_actions.py revalidate \
   --job runs/actions15-qwen37-selected5000-v2 \
-  --out runs/actions15-qwen37-selected5000-relaxed-v3
+  --out runs/actions15-qwen37-selected5000-recheck-v1
 ```
 
-此步骤不调用 API、不需要 GPU。它读取原始响应，以及已登记重试/已收取且通过结构保护的旧修复结果，创建独立快照。终端输出 `old_invalid`、`new_invalid` 和 `description_repair_eligible`，同时生成 HTML 和 JSON 报告。
-
-`old_invalid` / `new_invalid` 比较的是同一份选中标注在两套规则下的结果。如果已完成部分旧修复，这里会复用；真正原始首轮的失败数另外保存在 `original_first_pass_invalid`，避免混淆。
-
-可以先离线重验再核对旧修复，但如果快照记录了未核清的提交，新的付费修复会被拦住。核对收取完成后，使用另一个新 `--out` 重验，以纳入刚下载的内容。相同 `--out` 始终复用同一快照，不悄悄替换其数据。
-
-### 3. 后台修复剩下的描述错误
-
-```bash
-nohup python -B -u dataset/annotate_actions.py repair-descriptions \
-  --job runs/actions15-qwen37-selected5000-relaxed-v3 \
-  --wait \
-  >> /data/repeat_sft/logs/actions15-qwen37-selected5000-relaxed-v3.log 2>&1 < /dev/null &
-echo "修复 PID=$!"
-tail -n 30 -f /data/repeat_sft/logs/actions15-qwen37-selected5000-relaxed-v3.log
-```
-
-只有此步骤可能新建付费 Batch，内容是仍需修复的标注 JSON 和精准报错。新规则已通过的样本不会发送。若没有可修复项，会直接结束且不创建 API 客户端。
-
-中断后重复这条 `repair-descriptions` 命令：已下载的回答保留，已有 Batch ID / 不明确提交仍按原有机制核对，不自动重复提交。两轮后仍不合规的记录留给人工检查。不要对新目录执行 `batch`，该命令会明确拒绝重新标注。
+终端显示 `old_invalid`、`new_invalid`、`description_repair_eligible`。之后可用同一 `--out` 加上 `--repair --wait` 开始修复。
 
 ## 查看结果
 
-结果根目录：`/data/repeat_sft/runs/actions15-qwen37-selected5000-relaxed-v3/`。
+结果根目录：`/data/repeat_sft/runs/actions15-qwen37-selected5000-recheck-v1/`。
 
 | 文件 | 内容 |
 |---|---|
 | `report/report.html` | 总报告及逐题页面链接：旧规则失败、重验后失败、实际修复成功、仍失败 |
 | `report/summary.json` | 总量、valid/invalid、`revalidation`、`description_repair` 详细计数 |
-| `report/revalidation_comparison.jsonl` | 每题旧/新判定、各自报错、来源和旧修复记录 |
+| `report/revalidation_comparison.jsonl` | 首轮每题旧/新判定、各自报错和原始文件来源 |
 | `report/annotations.jsonl` | 新规则下当前合格的完整标注，含原题和完整参考解答 |
 | `report/predictions.jsonl` | 全部已返回记录、当前标注、初始错误和修复历史 |
 | `report/needs_review.jsonl` | 仍需检查的结构错误、描述错误、缺失或 unresolved |
@@ -103,7 +70,7 @@ tail -n 30 -f /data/repeat_sft/logs/actions15-qwen37-selected5000-relaxed-v3.log
 
 ```bash
 python -B dataset/annotate_actions.py report \
-  --job runs/actions15-qwen37-selected5000-relaxed-v3
+  --job runs/actions15-qwen37-selected5000-recheck-v1
 ```
 
 `revalidation.became_valid` 只表示规则放宽后通过的数量；`description_repair.repaired_questions` 才是本次 API 修复成功的数量，两者不会混记。校验通过仍不代表逻辑框架经人工确认。
@@ -116,4 +83,4 @@ python -B -m unittest dataset.tests.test_action_annotation \
   dataset.tests.test_action_annotation_revalidate
 ```
 
-测试使用模拟 API，覆盖规则版本隔离、旧结果复用、只修复必要项、保护步骤结构、中断恢复、提交回执丢失后的收取、拒绝重发完整标注以及原始文件不被覆盖。
+测试使用模拟 API，覆盖规则版本隔离、首轮原始结果复用、旧修复状态不干扰新流程、只修复必要项、保护步骤结构、一条命令执行与恢复、拒绝重发完整标注以及原始文件不被覆盖。
