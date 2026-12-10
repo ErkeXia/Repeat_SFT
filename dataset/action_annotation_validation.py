@@ -6,6 +6,7 @@ import re
 
 LEGACY = 'legacy-v1'
 SEGMENTS = 'segments-v2'
+RELAXED = 'relaxed-v3'
 LEGACY_FORBIDDEN = (r'triang\w*|circl\w*|angles?|tangen\w*|primes?|integers?|divisor\w*|'
                     r'modulo|remainders?|polynomi\w*|roots?|derivativ\w*|integral\w*|matri(?:x|ces)|'
                     r'vector\w*|probabilit\w*|chessboard\w*|domino\w*|graphs?|vert(?:ex|ices)|'
@@ -17,6 +18,17 @@ FORBIDDEN = {
                          r'algebraic\w*|gradient\w*|slopes?|quadrants?|denominators?|numerators?|'
                          r'fraction\w*|am[–-]gm)\b', re.I),
 }
+FORBIDDEN[RELAXED] = FORBIDDEN[SEGMENTS]
+
+
+def validation_rules(schema):
+    """Machine-readable rules frozen/reported alongside each annotation view."""
+    return {'schema': schema, 'check_start_quote': schema == SEGMENTS,
+            'segments_required': schema == SEGMENTS,
+            'description_min_words': 1 if schema == RELAXED else 12,
+            'description_max_words': 50 if schema == RELAXED else 22,
+            'single_sentence_required': schema != LEGACY,
+            'forbidden_terms_version': SEGMENTS if schema == RELAXED else schema}
 
 
 def validate_annotation(content, labels, reference=None, schema=LEGACY):
@@ -40,7 +52,8 @@ def validate_annotation(content, labels, reference=None, schema=LEGACY):
         return result
     result['annotation'] = obj
     keys = {'status', 'unresolved_reason', 'steps'} | ({'segments'} if schema == SEGMENTS else set())
-    if not isinstance(obj, dict) or set(obj) != keys:
+    allowed_keys = [keys, keys | {'segments'}] if schema == RELAXED else [keys]
+    if not isinstance(obj, dict) or set(obj) not in allowed_keys:
         structural.append('Expected exactly ' + ', '.join(sorted(keys)))
         return result
     steps = obj['steps']
@@ -95,8 +108,10 @@ def validate_annotation(content, labels, reference=None, schema=LEGACY):
         def issue(code, message, **details):
             descriptions.append({'step_id': i, 'code': code, 'message': f'Step {i}: {message}', **details})
         count = len(desc.split())
-        if not 12 <= count <= 22:
-            issue('word_count', f'word count {count} outside 12–22', actual=count, minimum=12, maximum=22)
+        minimum, maximum = (1, 50) if schema == RELAXED else (12, 22)
+        if not minimum <= count <= maximum:
+            issue('word_count', f'word count {count} outside {minimum}–{maximum}',
+                  actual=count, minimum=minimum, maximum=maximum)
         found = list(dict.fromkeys(re.findall(r'\d+|[=<>^*/\\$]|(?<!\S)[+−-](?!\S)', desc)))
         if found:
             issue('formula_or_number', f'digits/formula/operator detected: {found}', found=found)
@@ -107,7 +122,7 @@ def validate_annotation(content, labels, reference=None, schema=LEGACY):
         if found:
             issue('narrator_reference', f'forbidden narrator reference: {found}', found=found)
         if not re.fullmatch(r'[^.!?\n]+[.]', desc.strip()):
-            if schema == SEGMENTS:
+            if schema != LEGACY:
                 issue('single_sentence', 'use one sentence ending with one period, without internal sentence terminators/newlines')
             else:
                 warnings.append(f'Step {i}: manually check single-sentence punctuation')

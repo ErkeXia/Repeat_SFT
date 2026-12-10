@@ -16,7 +16,8 @@ import tempfile
 import uuid
 
 from recipe.common import digest, file_hash, iter_jsonl, now, read_json, write_json, write_jsonl
-from dataset.action_annotation_validation import LEGACY, SEGMENTS, repair_guard, validate_annotation
+from dataset.action_annotation_validation import (LEGACY, SEGMENTS, RELAXED, FORBIDDEN,
+                                                 repair_guard, validate_annotation, validation_rules)
 
 ROOT = Path(__file__).resolve().parents[1]
 PROMPTS = ROOT / 'dataset/prompts/actions15-qwen37-v2'
@@ -132,7 +133,8 @@ def split_requests(folder, rows, system, template, config):
 
 
 def prepare(out, source, mode, count=30, seed=42, config_path=CONFIG, prompt_dir=PROMPTS,
-            expected=250, parent=None, selected_ids=None, repair_sources=None, parent_job_id=None):
+            expected=250, parent=None, selected_ids=None, repair_sources=None, parent_job_id=None,
+            annotation_schema=None):
     out, source, prompt_dir = Path(out), Path(source), Path(prompt_dir)
     config = read_json(config_path)
     check_config(config)
@@ -143,6 +145,10 @@ def prepare(out, source, mode, count=30, seed=42, config_path=CONFIG, prompt_dir
                'selected_ids': sorted(selected_ids) if selected_ids is not None else None}
     if repair_sources is not None:
         request.update(repair_sources_sha256=digest(repair_sources), parent_job_id=parent_job_id)
+    if annotation_schema is not None:
+        if annotation_schema not in FORBIDDEN:
+            raise ValueError(f'Unknown annotation schema: {annotation_schema}')
+        request['annotation_schema'] = annotation_schema
     if (out / 'setup/manifest.json').exists():
         plan = load_job(out)
         if plan['request'] != request:
@@ -168,7 +174,7 @@ def prepare(out, source, mode, count=30, seed=42, config_path=CONFIG, prompt_dir
     system = (prompt_dir / 'system_prompt.txt').read_bytes().decode('utf-8-sig')
     template = (prompt_dir / 'user_prompt.txt').read_bytes().decode('utf-8-sig')
     labels = labels_from_prompt(system)
-    schema = SEGMENTS if 'ANNOTATION WORKFLOW' in system and 'segments' in system else LEGACY
+    schema = annotation_schema or (SEGMENTS if 'ANNOTATION WORKFLOW' in system and 'segments' in system else LEGACY)
     if repair_sources is not None:
         if set(repair_sources) != {r['custom_id'] for r in rows}:
             raise ValueError('Repair sources must match selected rows exactly')
@@ -187,6 +193,7 @@ def prepare(out, source, mode, count=30, seed=42, config_path=CONFIG, prompt_dir
         parts = split_requests(stage / 'requests', rows, system, template, config)
         for rel in ('dataset/annotate_actions.py', 'dataset/action_annotation.py', 'dataset/action_annotation_api.py',
                     'dataset/action_annotation_validation.py', 'dataset/action_annotation_repair.py',
+                    'dataset/action_annotation_revalidate.py',
                     'recipe/common.py', 'recipe/paths.py', 'recipe/pipeline.py'):
             target = stage / 'code' / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -198,7 +205,7 @@ def prepare(out, source, mode, count=30, seed=42, config_path=CONFIG, prompt_dir
                 'annotation_schema': schema,
                 'task': 'description_repair' if repair_sources is not None else 'annotation',
                 'description_repair_max_rounds': (config.get('description_repair_max_rounds', 0)
-                                                 if mode == 'batch' and schema == SEGMENTS
+                                                 if mode == 'batch' and schema in (SEGMENTS, RELAXED)
                                                  and repair_sources is None else 0),
                 'fewshot_excluded_rows': sorted(FEWSHOT_ROWS) if mode == 'pilot' else [],
                 'fewshot_overlap': sum(r['fewshot_overlap'] for r in rows),
@@ -280,14 +287,17 @@ def collected(job, plan):
     row_map = {r['custom_id']: r for r in rows}
     expected = {r['custom_id'] for r in rows}
     found = {}
-    paths = sorted((job / 'raw').glob('*.json')) if plan['mode'] == 'pilot' else sorted((job / 'downloads').glob('*/*.jsonl'))
+    imported = plan.get('task') == 'revalidation'
+    paths = ([job / 'setup/imported_results.jsonl'] if imported else
+             sorted((job / 'raw').glob('*.json')) if plan['mode'] == 'pilot' else
+             sorted((job / 'downloads').glob('*/*.jsonl')))
     for path in paths:
-        if plan['mode'] == 'batch':
+        if plan['mode'] == 'batch' and not imported:
             state = job / 'batch_state' / f'{path.parent.name}.json'
             info = read_json(state).get('downloads', {}).get(path.stem) if state.exists() else None
             if info and file_hash(path) != info['sha256']:
                 raise ValueError(f'Saved result file changed: {path}')
-        records = [read_json(path)] if plan['mode'] == 'pilot' else iter_jsonl(path)
+        records = [read_json(path)] if plan['mode'] == 'pilot' and not imported else iter_jsonl(path)
         for raw in records:
             cid = raw.get('custom_id')
             if cid not in expected or cid in found:
@@ -444,8 +454,15 @@ def report(job, retry_jobs=None):
                'retry_jobs': [str(p) for p in retry_jobs],
                'description_repair': repair_summary,
                'usage_scope': 'Selected results only; raw attempts retain additional retry usage. Not a billing total.',
-               'validation_limitations': 'Schema, verbatim anchor order, word count, punctuation and known banned terms are checked. '
+                'validation_rules': validation_rules(plan.get('annotation_schema', LEGACY)),
+                'validation_limitations': ('Start quotes and segments are not validated. ' if plan.get('annotation_schema') == RELAXED
+                                          else 'Verbatim anchor order is checked for segments-v2. ') +
+                                         'Schema, description word count, punctuation and known banned terms are checked. '
                                         'Boundary completeness, verb form, semantic fidelity and complete de-lexicalization require human review.'}
+    if 'revalidation' in plan:
+        summary['revalidation'] = plan['revalidation']
+        # Immutable comparison of the imported text under old and new rules, before new repairs.
+        shutil.copyfile(job / 'setup/revalidation_comparison.jsonl', folder / 'revalidation_comparison.jsonl')
     if gold:
         summary['agreement'] = {'reference_limitations': LIMITATION, 'compared_resolved': counts['compared'],
                                 'exact_sequences': counts['exact_sequences'],
@@ -465,6 +482,12 @@ def report(job, retry_jobs=None):
     writer.writerows((a, b, n) for (a, b), n in sorted(confusion.items()))
     atomic_text(folder / 'alignment_confusion.csv', csv_out.getvalue())
     intro = '<p>每题链接包含原题、完整参考解答、模型输出和检查结果。动作一致率不等同于人工确认的正确率。</p>'
+    if 'revalidation' in plan:
+        rv = plan['revalidation']
+        intro += ('<p>复用已有标注，未重新标注原解答。旧规则 invalid：<b>'+str(rv['old_invalid'])+
+                  '</b>；相同文本按新规则重验、修复前 invalid：<b>'+str(rv['new_invalid'])+
+                  '</b>；仅放宽规则后转为 valid：<b>'+str(rv['became_valid'])+
+                  '</b>。下方“首次”指按新规则重验后的起点；修复成功单独统计。</p>')
     intro += ('<p>首次自动校验失败：<b>'+str(repair_summary['initial_invalid'])+
               '</b>；其中描述规范失败：<b>'+str(repair_summary['initial_description_failed'])+
               '</b>（仅描述失败、可自动修复：'+str(repair_summary['initial_description_only_failed'])+

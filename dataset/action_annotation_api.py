@@ -225,10 +225,96 @@ def download_result(job, part, kind, fid, client, state):
     return True
 
 
+def collect_existing(job, check_stop, wait_all=False, poll_seconds=60, confirm_unsubmitted=(), client=None, adopts=None):
+    """Reconcile/download already submitted jobs only. Never upload files or create batches."""
+    from contextlib import nullcontext
+    from dataset.action_annotation_revalidate import existing_jobs, submission_issue
+    from recipe.pipeline import Pipeline
+    job = Path(job).resolve()
+    if poll_seconds < 10:
+        raise ValueError('Use a polling interval >=10 seconds')
+    jobs = list(existing_jobs(job))
+    def key(path, part):
+        prefix = path.relative_to(job).as_posix() if path.is_relative_to(job) else str(path)
+        return part['name'] if prefix == '.' else prefix + '/' + part['name']
+    names = {key(path, part) for path, plan in jobs for part in plan['parts']}
+    if not set(confirm_unsubmitted) <= names or not set(adopts or {}) <= names:
+        raise ValueError('Unknown part; use repairs/round-01/part-0001, for example')
+    pending = False
+    for source, plan in jobs:
+        if plan['mode'] != 'batch':
+            continue
+        config = read_json(source / 'setup/config.json')
+        # The CLI owns the parent lock. A nested repair might also have been launched independently.
+        with (nullcontext(None) if source == job else Pipeline(source)) as child:
+            def stop():
+                check_stop()
+                if child: child.check_stop()
+            for part in plan['parts']:
+                stop()
+                ident = key(source, part)
+                adopt = (adopts or {}).get(ident)
+                if not submission_issue(source, part) and not adopt:
+                    continue
+                client = client or make_client(config)
+                path = state_path(source, part)
+                state = read_json(path) if path.exists() else {}
+                if adopt:
+                    remote = client.batches.retrieve(adopt).model_dump(mode='json')
+                    if not state.get('input_file_id') or remote.get('input_file_id') != state['input_file_id']:
+                        raise ValueError('Adopted batch refers to a different input file')
+                    if state.get('batch_id') and state['batch_id'] != adopt:
+                        raise ValueError('This part already belongs to another batch')
+                    state.update(batch_id=adopt, status=remote['status'])
+                    state.pop('confirmed_unsubmitted', None)
+                    write_json(path, state)
+                if not state.get('batch_id'):
+                    name = f'actions-{plan["job_id"]}-{part["name"]}'
+                    matches = [b.model_dump(mode='json') for b in client.batches.list(
+                        limit=100, extra_query={'input_file_ids': state['input_file_id']})
+                        if b.input_file_id == state['input_file_id'] and (b.metadata or {}).get('ds_name') == name]
+                    if len(matches) == 1:
+                        state['batch_id'], state['status'] = matches[0]['id'], matches[0]['status']
+                        write_json(path, state)
+                    elif not matches and ident in confirm_unsubmitted:
+                        state['confirmed_unsubmitted'] = {'at': now(), 'lookup_matches': 0,
+                                                          'operator_confirmed': True}
+                        write_json(path, state)
+                        print(f'COLLECT {ident}: confirmed no existing batch; no replacement submitted.', flush=True)
+                        continue
+                    else:
+                        raise RuntimeError(f'{ident}: earlier submission is ambiguous ({len(matches)} matches). '
+                                           'No new job was submitted. If the platform confirms no batch exists, '
+                                           f'repeat collect-existing with --confirm-unsubmitted {ident}. '
+                                           'If a batch exists, retain its ID and reconcile/adopt that existing job.')
+                while True:
+                    stop()
+                    remote = client.batches.retrieve(state['batch_id']).model_dump(mode='json')
+                    if remote.get('input_file_id') != state['input_file_id']:
+                        raise ValueError('Remote input file identity mismatch')
+                    state.update(status=remote['status'], last_poll=now(), remote=remote)
+                    write_json(path, state)
+                    print(f'COLLECT {ident}: {state["batch_id"]} {state["status"]}', flush=True)
+                    if remote['status'] in TERMINAL:
+                        for kind in ('output', 'error'):
+                            fid = remote.get(f'{kind}_file_id')
+                            if fid: download_result(source, part, kind, fid, client, state)
+                        break
+                    if not wait_all:
+                        pending = True
+                        break
+                    sleep_checked(poll_seconds, stop)
+    print('COLLECT finished; no files uploaded and no new Batch jobs created.', flush=True)
+    return not pending
+
+
 def run_batch(job, check_stop, wait_all=False, poll_seconds=60, retry_submissions=(), adopts=None, client=None):
     job = Path(job)
     plan = load_job(job)
     if plan['mode'] != 'batch': raise ValueError('This is not a file Batch job')
+    if plan.get('task') == 'revalidation':
+        raise ValueError('This job reuses saved annotations. Use repair-descriptions, not batch; '
+                         'the original annotation requests will never be resubmitted.')
     if poll_seconds < 10: raise ValueError('Use a polling interval >=10 seconds')
     names = {p['name'] for p in plan['parts']}
     if not set(retry_submissions) <= names or not set(adopts or {}) <= names:

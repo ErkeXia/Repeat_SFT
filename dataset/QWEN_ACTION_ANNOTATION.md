@@ -2,6 +2,8 @@
 
 入口：`dataset/annotate_actions.py`。只调用千问 API，不需要 GPU、vLLM、模型权重或重新下载数据。
 
+**已经跑完 5000 条、希望取消 `start_quote` 校验并将 `desc` 放宽到 50 词：使用 [复用已有标注并重新校验、修复](QWEN_ACTION_REVALIDATION.md)。** 该流程单独创建 `relaxed-v3` 结果，复用旧响应，下面的 v1/v2 规则和旧任务保持可复现。
+
 默认使用 2026-12-10 确认的新 prompt（v2），在新附件基础上仅修改两点：取消 10 步硬上限，明确保留逻辑转折优先；输出格式直接引用前面的完整示例。三个 few-shot 的动作划分沿用附件。
 
 - `dataset/prompts/actions15-qwen37-v2/system_prompt.txt`

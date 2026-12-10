@@ -11,8 +11,9 @@ sys.path.insert(0, str(ROOT))
 from recipe.paths import artifact_path
 from recipe.pipeline import Pipeline
 from dataset.action_annotation import CONFIG, GOLD, PROMPTS, load_job, prepare, report, results_with_retries
-from dataset.action_annotation_api import require_collected_terminal, run_batch, run_pilot
+from dataset.action_annotation_api import collect_existing, require_collected_terminal, run_batch, run_pilot
 from dataset.action_annotation_repair import overlay_repairs, run_description_repairs
+from dataset.action_annotation_revalidate import revalidate
 
 
 def main():
@@ -45,11 +46,26 @@ def main():
     s = sub.add_parser('report', help='Offline: re-parse saved outputs and rebuild HTML/JSON/CSV')
     s.add_argument('--job', required=True)
     s.add_argument('--retry-job', action='append', help='Merge saved results from retry jobs without altering raw evidence; repeatable')
+    s = sub.add_parser('collect-existing', help='Only reconcile/download existing Batch jobs and repairs; never create jobs')
+    s.add_argument('--job', required=True)
+    s.add_argument('--wait', action='store_true')
+    s.add_argument('--poll-seconds', type=int, default=60)
+    s.add_argument('--confirm-unsubmitted', action='append', default=[], metavar='REPAIRS/ROUND/PART',
+                   help='Only after confirming with the platform that an ambiguous submission created no batch')
+    s.add_argument('--adopt', action='append', default=[], metavar='REPAIRS/ROUND/PART=BATCH_ID',
+                   help='Collect a known existing Batch ID; validate its input file and never submit replacements')
+    s = sub.add_parser('revalidate', help='Offline: reuse saved annotations in a NEW run, ignore start quotes, allow 1-50 desc words')
+    s.add_argument('--job', required=True, help='Source annotation job with saved provider outputs')
+    s.add_argument('--out', required=True, help='Separate output directory; source reports remain unchanged')
     s = sub.add_parser('retry-batch', help='Offline: prepare a NEW file Batch job containing only unresolved/invalid/missing rows')
     s.add_argument('--job', required=True)
     s.add_argument('--out', required=True)
     args = p.parse_args()
-    out = artifact_path(args.out if args.command.startswith('prepare-') else args.job)
+    out = artifact_path(args.out if args.command.startswith('prepare-') or args.command == 'revalidate' else args.job)
+    if args.command == 'revalidate':
+        source_job = artifact_path(args.job)
+        if out == source_job or out.is_relative_to(source_job) or source_job.is_relative_to(out):
+            raise ValueError('Use a separate sibling --out for revalidation')
     with Pipeline(out) as pipeline:
         if args.command.startswith('prepare-'):
             mode = args.command.removeprefix('prepare-')
@@ -71,6 +87,16 @@ def main():
             run_description_repairs(out, pipeline.check_stop, args.wait, args.poll_seconds)
         elif args.command == 'report':
             report(out, [artifact_path(p) for p in args.retry_job] if args.retry_job else None)
+        elif args.command == 'collect-existing':
+            collect_existing(out, pipeline.check_stop, args.wait, args.poll_seconds, args.confirm_unsubmitted,
+                             adopts=dict(pair.split('=', 1) for pair in args.adopt))
+        elif args.command == 'revalidate':
+            with Pipeline(source_job) as source_lock:
+                def check_stop():
+                    pipeline.check_stop()
+                    source_lock.check_stop()
+                revalidate(source_job, out, check_stop)
+            report(out)
         else:
             plan = load_job(out)
             if plan['mode'] != 'batch': raise ValueError('Use pilot --retry-failed for pilot jobs')
