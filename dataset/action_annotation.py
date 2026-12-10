@@ -52,8 +52,10 @@ def labels_from_prompt(text):
     return labels
 
 
-def check_config(c):
-    if c['enable_thinking'] is not True:
+def check_config(c, *, require_thinking=True):
+    if type(c['enable_thinking']) is not bool:
+        raise ValueError('enable_thinking must be a boolean')
+    if require_thinking and c['enable_thinking'] is not True:
         raise ValueError('This experiment requires thinking mode')
     if not c['base_url'].startswith('https://') or '@' in c['base_url'] or '?' in c['base_url']:
         raise ValueError('Use an HTTPS base URL without credentials or query parameters')
@@ -65,7 +67,9 @@ def check_config(c):
                           ('batch_max_line_bytes', 6000000)]:
         if not 0 < c[name] <= ceiling:
             raise ValueError(f'Invalid {name}')
-    if not 0 < c['thinking_budget'] <= c['max_tokens']:
+    if type(c['max_tokens']) is not int or c['max_tokens'] <= 0:
+        raise ValueError('max_tokens must be a positive integer')
+    if c['enable_thinking'] and not 0 < c['thinking_budget'] <= c['max_tokens']:
         raise ValueError('Use positive thinking_budget <= max_tokens')
     rounds = c.get('description_repair_max_rounds', 0)
     if type(rounds) is not int or not 0 <= rounds <= 5:

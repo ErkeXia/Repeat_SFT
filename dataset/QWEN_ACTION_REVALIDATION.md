@@ -116,3 +116,9 @@ python -B -u dataset/partition_action_annotations.py \
 五个剩余分组互斥，数量相加等于 `remaining_total`；错误类型和词的统计按题去重，但不同类型之间可以重叠。如果一句话同时有 `the problem` 和 `quadratic`，只取消前者，仍留在待处理组。被旧修复流程拒绝的候选不会因为这次放宽而被偷偷选入。
 
 原报告保留原规则，新的接受规则写在导出目录的 manifest/summary 中。再次运行同一命令会验证并复用相同快照；输入变动时需使用新的输出目录，不覆盖之前导出的数据。
+
+## 从仅禁词题目中抽 30 道试修复
+
+新的定向修复入口是 `dataset/repair_forbidden_pilot.py`，使用 steps-only prompt，只修改被指出的 `desc`。可直接读取已完成的父报告，或上述离线导出目录；保存全部仅禁词候选、随机抽取的 30 题、完整模型回复和逐步骤对照报告，提供 `--thinking on/off`。
+
+具体命令、输出文件和参数兼容性说明见 [FORBIDDEN_REPAIR_PILOT.md](FORBIDDEN_REPAIR_PILOT.md)。此小试跑不自动修复全部剩余题目，也不查询或恢复旧文件 Batch。

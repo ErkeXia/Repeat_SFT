@@ -47,7 +47,7 @@ def pilot_one(job, request, client, config, check_stop, retries=3):
         attempt_dir.mkdir(parents=True)
         write_json(attempt_dir / 'started.json', {'at': now(), 'custom_id': cid})
         body = dict(request['body'])
-        extra = {k: body.pop(k) for k in ('enable_thinking', 'thinking_budget')}
+        extra = {k: body.pop(k) for k in ('enable_thinking', 'thinking_budget') if k in body}
         text, reasoning, finish, usage, returned_model, response_id = [], [], None, None, None, None
         try:
             with client.chat.completions.create(**body, extra_body=extra, stream=True,
