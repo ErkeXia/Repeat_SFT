@@ -13,6 +13,7 @@
 - [答对 1–3 次全保留，随机补入 0/4 难题至 5,000 条，同时检查 10,000 条参考解答似然度](PASS4_SELECT5000.md)
 - [pass@4 所选 10,000 题的清理后参考解答：Base 条件似然度、逐 token 结果及断点恢复](PASS4_REFERENCE_LIKELIHOOD.md)
 - [250 题抽象动作：Qwen3-Embedding、同名动作均值、Ward 20–25 簇候选报告](ACTION_CLUSTERING.md)
+- [5000 题双向量：完整有序步骤的结构向量、原始题干的情境向量、L2 归一化与断点恢复](SAMPLE_EMBEDDINGS.md)
 - [250 条解答的 15 类动作校准集：原 trace、步骤总结、固定映射及测试输入](math-cot-20k/calibration/actions15-250-v1/README.md)
 - [Qwen3.7-plus thinking 标注：新版分段 prompt、30 条试标注、5,000 条文件 Batch、描述修复与前后统计](QWEN_ACTION_ANNOTATION.md)
 - [最后两条 annotation：数字与禁词专项描述修复、逐步对照及完整合集](FINAL_TWO_ACTION_REPAIR.md)

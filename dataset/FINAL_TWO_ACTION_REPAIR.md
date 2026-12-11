@@ -77,3 +77,21 @@ python -B dataset/repair_final_two_actions.py report \
 ```bash
 python -B -m unittest dataset.tests.test_final_two_actions
 ```
+
+## 单独导出 5000 条纯 annotation
+
+全部 5000 条 valid 后，运行下面的纯离线导出，不需要 API key 或 GPU：
+
+```bash
+python -B dataset/export_action_annotations.py \
+  --source runs/actions15-final-two-v1 \
+  --out artifacts/actions15-final5000/annotations.jsonl
+```
+
+输出文件是 `/data/repeat_sft/artifacts/actions15-final5000/annotations.jsonl`，每行一题，只有两个顶层字段。题号沿用原 `question_id`；`annotation` 是步骤列表，每步只含 `step_id`、`action`、`desc`：
+
+```json
+{"question_id":"原来的题号","annotation":[{"step_id":1,"action":"原来的 action","desc":"原来的描述。"}]}
+```
+
+所有步骤、描述和顺序原样复制。脚本检查源合集完整性、文件哈希、5000 个唯一题号和步骤字段；不复制题目文本、参考解答、segments 或处理历史。重复执行会复用内容相同的导出，内容不同则停止，源任务保持原样。
