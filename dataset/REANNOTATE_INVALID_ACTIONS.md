@@ -1,5 +1,7 @@
 # 对最终剩余 invalid 重新做一次 annotation
 
+重新标注结束后，如果希望将剩余的**禁词问题送去修复、数字／公式问题重新标注**，使用[错误分流入口](ROUTE_INVALID_ACTIONS.md)，其结果会继续合并到完整 valid/invalid 集合。
+
 入口：`dataset/reannotate_invalid_actions.py`。从已经结束的两轮禁词修复任务取出全部 `invalid_annotations.jsonl`，把每题的**原题和完整参考解答**重新发送给 Qwen 做 annotation。每题一个文件 Batch 请求，不附带旧 annotation 或旧报错，不做描述修复、不追加第二轮标注。
 
 旧 valid 的 annotation 原样保留，新标注通过后加入新的合并 valid 集。所有仍 invalid 的题目都写明本次失败原因，保留旧记录、新回复、平台返回的思考内容及 API 元数据。新输出使用独立目录，旧报告和合集不修改。

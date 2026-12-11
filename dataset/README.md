@@ -35,6 +35,8 @@
 
 ## 目录约定
 
+标注流程的剩余错误可使用[禁词修复／数字与公式重新标注分流](ROUTE_INVALID_ACTIONS.md)：文件 Batch、独立结果目录、可恢复，并合并全量 valid/invalid 及逐题原因。
+
     dataset/
       math-cot-20k/
         README.md
