@@ -1,5 +1,7 @@
 # 5000 题的结构向量与情境向量
 
+向量完成后，可继续运行[结构向量 Ward 切分扫描](STRUCTURE_WARD_SCAN.md)，比较 t=36–50 下样本数大于 100 的簇数。
+
 入口：[embed_sample_views.py](embed_sample_views.py)，后台启动脚本：[run_sample_embeddings.sh](run_sample_embeddings.sh)。沿用先前的 **`Qwen/Qwen3-Embedding-4B`、BF16、SDPA、最后一个非 padding token pooling**；每个向量独立做 L2 归一化，保存为完整 2560 维 float32。
 
 采用与旧动作 embedding 相同的直接文本编码方式，不额外添加检索指令或聊天模板。实现参考 [Qwen 官方模型卡](https://huggingface.co/Qwen/Qwen3-Embedding-4B#transformers-usage)。
