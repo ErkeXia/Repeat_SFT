@@ -2,6 +2,8 @@
 
 入口：[scan_structure_ward.py](scan_structure_ward.py)。读取完成的结构向量任务，用每道题的结构向量作为一个等权叶节点，构建一次自底向上的 Ward 凝聚层次树，再扫描不同切分。
 
+选定 t=40 后，可以继续[导出最大的 32 个簇，并分别保留距离簇质心最近的 60% 样本](STRUCTURE_CORES.md)。
+
 默认输入：`runs/actions15-sample-embeddings-v1/structure_embeddings.npy`，5000 × 2560。程序核对完成标记、文件哈希、向量范数、矩阵行号与题号索引，复制一份输入与代码到独立输出目录。
 
 使用保存好的 L2 归一化向量，在 float64 中计算 **Ward + 欧氏距离**。保留全部维度和每道题，不对同名 action 汇总；不重新编码，也不使用情境向量。Ward 的几何定义参见 [SciPy linkage 文档](https://docs.scipy.org/doc/scipy/reference/generated/scipy.cluster.hierarchy.linkage.html)。
