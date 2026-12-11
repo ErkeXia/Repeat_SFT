@@ -1,0 +1,7 @@
+Annotate the following single reference solution according to the system instructions. Output ONLY the raw JSON object.
+
+[Question]
+{question}
+
+[Reference Solution]
+{response}

@@ -1,5 +1,7 @@
 # 全量仅禁词修复：两轮文件 Batch，然后合并 valid / invalid
 
+两轮结束后，如果要对剩余 invalid 从原题和参考解答重新做一次完整 annotation、通过后加入 valid 集，使用 [REANNOTATE_INVALID_ACTIONS.md](REANNOTATE_INVALID_ACTIONS.md) 的独立入口。该后续流程不再做描述修复。
+
 入口：`dataset/repair_forbidden_all.py`。使用与 30 题试跑完全相同的 [修复 system prompt](prompts/actions15-delex-repair-v1/system_prompt.txt)，以及 steps-only 返回格式；仍允许 `the problem`、忽略 start_quote、desc 非空且最多 50 词。
 
 ## 具体流程

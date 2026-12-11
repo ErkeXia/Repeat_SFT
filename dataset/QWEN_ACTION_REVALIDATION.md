@@ -126,3 +126,5 @@ python -B -u dataset/partition_action_annotations.py \
 ## 全量仅禁词修复与最终合集
 
 使用 [FORBIDDEN_REPAIR_ALL.md](FORBIDDEN_REPAIR_ALL.md) 的 `dataset/repair_forbidden_all.py`：最多两轮文件 Batch，第二轮仅接收第一轮最新结果仍只有禁词问题的题目。最终合并原本 valid、放宽规则后 valid、修改后 valid，另存全部 invalid，并报告二者题数；旧报告保留。
+
+之后可用 [REANNOTATE_INVALID_ACTIONS.md](REANNOTATE_INVALID_ACTIONS.md) 的 `dataset/reannotate_invalid_actions.py` 对最终剩余 invalid 完整重新标注一次：成功加入新 valid 合集，失败逐题记录原因，不再调用描述修复。
