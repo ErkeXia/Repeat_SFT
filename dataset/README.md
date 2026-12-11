@@ -16,6 +16,7 @@
 - [5000 题双向量：完整有序步骤的结构向量、原始题干的情境向量、L2 归一化与断点恢复](SAMPLE_EMBEDDINGS.md)
 - [结构向量 Ward 扫描 t=36–50：统计样本数大于 100 的簇、保存题目归属](STRUCTURE_WARD_SCAN.md)
 - [40 簇中的前 32 簇：分别保存完整样本与距离 Skeleton Centroid 最近的 60%](STRUCTURE_CORES.md)
+- [结构核心样本内按题干 FPS 选样：四组各 320 条，从 Base 独立 LoRA 训练 30 轮](STRUCTURE_FPS_TRAINING.md)
 - [250 条解答的 15 类动作校准集：原 trace、步骤总结、固定映射及测试输入](math-cot-20k/calibration/actions15-250-v1/README.md)
 - [Qwen3.7-plus thinking 标注：新版分段 prompt、30 条试标注、5,000 条文件 Batch、描述修复与前后统计](QWEN_ACTION_ANNOTATION.md)
 - [最后两条 annotation：数字与禁词专项描述修复、逐步对照及完整合集](FINAL_TWO_ACTION_REPAIR.md)

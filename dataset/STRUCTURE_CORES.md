@@ -2,6 +2,8 @@
 
 入口：[select_structure_cores.py](select_structure_cores.py)。直接读取 [Ward 扫描](STRUCTURE_WARD_SCAN.md) 保存的 `cuts/t040/`，不重建聚类树，不运行模型，不使用 GPU 或 API。
 
+核心样本导出完成后，可以继续[按题干 FPS 构造四组 320 条数据，并各自从 Base 进行 30 轮 LoRA 训练](STRUCTURE_FPS_TRAINING.md)。
+
 ## 选样定义
 
 1. 使用 **恰好切成 40 簇** 的结果，即扫描时 `--criterion count`。
