@@ -15,6 +15,7 @@
 - [250 题抽象动作：Qwen3-Embedding、同名动作均值、Ward 20–25 簇候选报告](ACTION_CLUSTERING.md)
 - [250 条解答的 15 类动作校准集：原 trace、步骤总结、固定映射及测试输入](math-cot-20k/calibration/actions15-250-v1/README.md)
 - [Qwen3.7-plus thinking 标注：新版分段 prompt、30 条试标注、5,000 条文件 Batch、描述修复与前后统计](QWEN_ACTION_ANNOTATION.md)
+- [最后两条 annotation：数字与禁词专项描述修复、逐步对照及完整合集](FINAL_TWO_ACTION_REPAIR.md)
 - [直接阅读：解答最长的 100 条](math-cot-20k/exports/longest-100/README.md)
 - [直接阅读：原始顺序前 100 条](math-cot-20k/exports/first-100/README.md)
 - [在 VM 上计算 Math-CoT-20k 全集 Base 似然并生成阅读报告](LIKELIHOOD.md)

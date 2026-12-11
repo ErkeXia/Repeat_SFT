@@ -1,5 +1,7 @@
 # 剩余错误分流：禁词修复，数字／公式重新标注
 
+如果分流后只剩 row 3437 和 row 17333 的数字／禁词问题，可使用[最后两题专项修复](FINAL_TWO_ACTION_REPAIR.md)。它读取本任务的完整导出，只修指定 desc，并生成逐步前后对照。
+
 入口：`dataset/route_invalid_actions.py`。输入是已完成的 `reannotate_invalid_actions.py` 任务根目录，例如 `runs/actions15-invalid-reannotate-v1`。程序读取全部 valid/invalid 导出，重新检查当前回复，然后执行：
 
 | 当前情况 | 本次处理 |
