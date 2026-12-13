@@ -129,7 +129,7 @@ progress.json                      当前组、已完成组及状态
 complete.json                      四组所有固定检查点均已保存
 ```
 
-本入口只负责四组构造与 SFT；本次没有自动启动 benchmark 推理。
+训练完成后可单独启动[四组模型的 MATH500 Pass@4 评测](STRUCTURE_FPS_MATH500.md)，两台机器各跑两个配置。
 
 ## 暂停、恢复与验证
 
