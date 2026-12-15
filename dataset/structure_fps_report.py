@@ -1,4 +1,4 @@
-"""MATH500 Pass@4 reports and portable two-machine comparison. No GPU dependencies."""
+"""MATH500 Pass@4 reports and portable multi-machine comparison. No GPU dependencies."""
 from __future__ import annotations
 
 import argparse
@@ -15,12 +15,14 @@ from recipe.common import digest, read_json, write_json, write_jsonl
 
 PROTOCOL = 'structure-fps-math500-pass4-v1'
 PARTS = {1: ['k04-m80', 'k08-m40'], 2: ['k16-m20', 'k32-m10']}
+A100_K32 = 'a100-k32-m10'
+JOBS = {**PARTS, A100_K32: ['k32-m10']}
 EPOCHS = [30, 1, 3, 5, 7, 9, 13, 19, 25]
 QUESTIONS = 128
 
 
 def schedule(part):
-    return [(group, epoch) for group in PARTS[part] for epoch in EPOCHS]
+    return [(group, epoch) for group in JOBS[part] for epoch in EPOCHS]
 
 
 def page(title):
@@ -80,7 +82,7 @@ def epoch_report(folder, group, epoch, panel, responses, grades):
 
 def overview(out, parts, common, rows, sources):
     """Only completed nodes enter rows. Keep the comparison small enough to copy between VMs."""
-    groups = [g for p in parts for g in PARTS[p]]
+    groups = [g for p in parts for g in JOBS[p]]
     expected = [pair for p in parts for pair in schedule(p)]
     if [(r['group'], r['epoch']) for r in rows] != expected[:len(rows)]:
         raise ValueError('Results must follow the scheduled group and epoch order')
@@ -88,7 +90,8 @@ def overview(out, parts, common, rows, sources):
     if any(not r['complete'] or r['completed_questions'] != n or r['graded_attempts'] != n * ATTEMPTS
            or r['generated_attempts'] != n * ATTEMPTS or r['pass_at_4'] != r['passed_questions'] / n for r in rows):
         raise ValueError('Incomplete or inconsistent Pass@4 totals')
-    title = 'MATH500 · Pass@4 · ' + (f'Part {parts[0]}' if len(parts) == 1 else '四组对比')
+    label = '四组对比' if len(parts) > 1 else ('A100 · k32-m10' if parts == [A100_K32] else f'Part {parts[0]}')
+    title = 'MATH500 · Pass@4 · ' + label
     summary = {'protocol': PROTOCOL, 'parts': parts, 'groups': groups, 'epochs': EPOCHS, 'common': common,
                'complete': len(rows) == len(expected), 'sources': sources, 'rows': rows}
     write_json(out / 'summary.json', {**summary, 'summary_sha256': digest(summary)})
@@ -111,38 +114,72 @@ def overview(out, parts, common, rows, sources):
                 else '<p>逐题回答保存在对应机器的分组报告中。</p>')
     html.append(metrics(rows, links=len(parts) == 1))
     for part, src in sources.items():
-        html.append(f'<p>Part {escape(part)} · {escape(src["gpu"])} · 评测计划 {escape(src["plan_sha256"][:12])}</p>')
+        engine = src.get('engine', common['engine'])
+        name = 'A100' if part == A100_K32 else f'Part {escape(part)}'
+        included = '、'.join(src.get('groups', groups))
+        html.append(f'<p>{name} · {escape(included)} · {escape(src["gpu"])} · 并发 {engine["max_num_seqs"]} · '
+                    f'显存预算 {engine["gpu_memory_utilization"]:.0%} · 评测计划 {escape(src["plan_sha256"][:12])}</p>')
+        if src.get('skipped_nodes'):
+            html.append(f'<p>Part 2 中已有的 {src["skipped_nodes"]} 个 k32-m10 节点未纳入。'
+                        '本表中 k32-m10 的全部结果来自 A100 的独立任务。</p>')
     atomic_text(out / 'report.html', ''.join(html) + '</body></html>\n')
     return summary
 
 
 def merge(paths, out):
-    """Combine just the two small completed summaries, without models or the training dataset."""
+    """Use both full parts, or take only k16 from Part 2 and all of k32 from the separate A100 job."""
     parts = {}
     for path in paths:
         data = read_json(path)
         if data.pop('summary_sha256', None) != digest(data) or data['protocol'] != PROTOCOL:
             raise ValueError(f'Changed or incompatible summary: {path}')
-        if data['parts'] not in ([1], [2]) or not data['complete'] or data['epochs'] != EPOCHS:
-            raise ValueError(f'Expected a complete single-part summary: {path}')
+        if len(data['parts']) != 1 or data['parts'][0] not in JOBS or data['epochs'] != EPOCHS:
+            raise ValueError(f'Expected a single-job summary: {path}')
         part = data['parts'][0]
-        if [(r['group'], r['epoch']) for r in data['rows']] != schedule(part):
-            raise ValueError(f'Incomplete schedule: {path}')
+        if part in parts or data['groups'] != JOBS[part] or set(data['sources']) != {str(part)}:
+            raise ValueError(f'Duplicate or unexpected source: {path}')
+        expected = schedule(part)
+        actual = [(r['group'], r['epoch']) for r in data['rows']]
+        if actual != expected[:len(actual)] or data['complete'] != (actual == expected):
+            raise ValueError(f'Inconsistent schedule: {path}')
         parts[part] = data
-    if set(parts) != {1, 2} or parts[1]['common'] != parts[2]['common']:
+    split = A100_K32 in parts
+    order = [1, 2, A100_K32] if split else [1, 2]
+    if set(parts) != set(order) or parts[1]['common'] != parts[2]['common']:
         raise ValueError('Need distinct parts with identical MATH500 panel, Base, training and evaluation settings')
-    left, right = (parts[p]['sources'][str(p)] for p in (1, 2))
-    if any(left[k] != right[k] for k in ('prompts_sha256', 'eos_id', 'end_id', 'math_verify')):
-        raise ValueError('Different prompt tokens, stop tokens or math-verify versions across machines')
+    common = parts[1]['common']
+    if split:
+        # Only the scheduling and memory budgets may differ. Keep full settings in each source.
+        def shared(config):
+            return {**config, 'engine': {k: v for k, v in config['engine'].items()
+                                         if k not in ('max_num_seqs', 'gpu_memory_utilization')}}
+
+        common = shared(common)
+        if shared(parts[A100_K32]['common']) != common:
+            raise ValueError('A100 requires identical inputs, sampling, grading and non-scheduling engine settings')
+    sources, rows = {}, []
+    reference = parts[1]['sources']['1']
+    for part in order:
+        data = parts[part]
+        src = data['sources'][str(part)]
+        if any(src[k] != reference[k] for k in ('prompts_sha256', 'eos_id', 'end_id', 'math_verify')):
+            raise ValueError('Different prompt tokens, stop tokens or math-verify versions across machines')
+        groups = JOBS[part][:1] if split and part == 2 else JOBS[part]
+        count = len(groups) * len(EPOCHS)
+        if len(data['rows']) < count:
+            raise ValueError(f'Incomplete schedule for {groups}: need {count} completed nodes')
+        rows.extend(data['rows'][:count])
+        sources[str(part)] = {**src, 'groups': groups, 'engine': data['common']['engine'],
+                              'skipped_nodes': len(data['rows']) - count}
     if out.exists() and any(out.iterdir()):
         raise ValueError(f'Choose a new output directory: {out}')
-    return overview(out, [1, 2], parts[1]['common'], parts[1]['rows'] + parts[2]['rows'],
-                    {**parts[1]['sources'], **parts[2]['sources']})
+    return overview(out, [1, 2], common, rows, sources)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--merge', type=Path, nargs=2, required=True, metavar=('PART1_JSON', 'PART2_JSON'))
+    parser.add_argument('--merge', type=Path, nargs='+', required=True, metavar='SUMMARY_JSON',
+                        help='Part 1, Part 2 and optionally A100 k32. With A100, only k16 is used from Part 2.')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     merge(args.merge, args.out)

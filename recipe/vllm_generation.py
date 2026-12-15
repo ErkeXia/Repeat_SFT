@@ -12,16 +12,20 @@ from .common import append_jsonl, file_hash, now, read_json, recover_jsonl, stab
 VLLM_VERSION = "0.11.0"
 
 
-def validate_config(config):
+def validate_config(config, *, concurrency=8):
     keys = {"max_num_seqs", "max_num_batched_tokens", "gpu_memory_utilization", "max_model_len",
             "max_lora_rank", "dtype", "lora_dtype", "enforce_eager"}
     if set(config) != keys:
         raise ValueError("Unexpected/missing vLLM engine configuration")
-    if type(config["max_num_seqs"]) is not int or config["max_num_seqs"] != 8:
-        raise ValueError("This vLLM protocol requires concurrency max_num_seqs=8")
+    if type(concurrency) is not int or concurrency < 1:
+        raise ValueError("concurrency must be a positive integer")
+    if type(config["max_num_seqs"]) is not int or config["max_num_seqs"] != concurrency:
+        raise ValueError(f"This vLLM protocol requires concurrency max_num_seqs={concurrency}")
     for key in ("max_num_batched_tokens", "max_lora_rank"):
         if type(config[key]) is not int or config[key] < 1:
             raise ValueError(f"{key} must be a positive integer")
+    if config["max_num_batched_tokens"] < concurrency:
+        raise ValueError("max_num_batched_tokens must be at least max_num_seqs")
     if config["max_lora_rank"] not in (8, 16, 32, 64, 128, 256, 320, 512):
         raise ValueError("Unsupported vLLM max_lora_rank")
     if (not math.isfinite(config["gpu_memory_utilization"])
@@ -37,8 +41,8 @@ def validate_config(config):
     return config
 
 
-def engine_options(metadata, config, prompts, model_context, settings, *, base_only=False):
-    validate_config(config)
+def engine_options(metadata, config, prompts, model_context, settings, *, base_only=False, concurrency=8):
+    validate_config(config, concurrency=concurrency)
     ft = validate_finetuning(metadata["config"].get("finetuning"))
     if ft["base_quantization"] != "none":
         raise ValueError("vLLM backend currently supports BF16 LoRA only; use Transformers for NF4 runs")
@@ -52,7 +56,8 @@ def engine_options(metadata, config, prompts, model_context, settings, *, base_o
     options = {"model": metadata["model"]["id"], "revision": metadata["model"]["revision"],
             "dtype": config["dtype"], "lora_dtype": config["lora_dtype"], "quantization": None,
             "enable_lora": True, "max_lora_rank": config["max_lora_rank"], "max_loras": 1,
-            "max_cpu_loras": 8, "max_num_seqs": 8, "max_num_batched_tokens": config["max_num_batched_tokens"],
+            "max_cpu_loras": 8, "max_num_seqs": config["max_num_seqs"],
+            "max_num_batched_tokens": config["max_num_batched_tokens"],
             "max_model_len": limit, "gpu_memory_utilization": config["gpu_memory_utilization"],
             "enforce_eager": config["enforce_eager"], "tensor_parallel_size": 1,
             "enable_prefix_caching": False, "enable_chunked_prefill": True,
@@ -135,8 +140,10 @@ def response_record(output, request_id, row, prompt, epoch, seed, tokenizer, eos
 
 
 async def generate_epoch(engine, lora, panel, prompts, out, epoch, settings, tokenizer, eos_id, end_id,
-                         sampling_factory, final_output_kind, progress_label=""):
-    """At most eight requests in flight. Every completed answer is fsynced immediately."""
+                         sampling_factory, final_output_kind, progress_label="", *, concurrency=8):
+    """Bound requests in flight and fsync every completed answer immediately."""
+    if type(concurrency) is not int or concurrency < 1:
+        raise ValueError("concurrency must be a positive integer")
     done = completed_rows(out, panel, prompts, epoch, settings, eos_id, end_id)
     pending = [r for r in panel if r["sample_id"] not in done]
     queue = asyncio.Queue()
@@ -171,9 +178,11 @@ async def generate_epoch(engine, lora, panel, prompts, out, epoch, settings, tok
                     produced_tokens += record["generated_tokens"]
                     saved = True
                     write_json(out / "progress.json", {"epoch": epoch, "completed": len(done), "total": len(panel),
-                                                        "last_sample_id": sid, "backend": "vllm", "concurrency": 8})
+                                                        "last_sample_id": sid, "backend": "vllm",
+                                                        "concurrency": concurrency})
                     print(f"{progress_label} epoch={epoch} {len(done)}/{len(panel)} "
-                          f"tokens={record['generated_tokens']} stop={record['stop_reason']} backend=vllm concurrency=8",
+                          f"tokens={record['generated_tokens']} stop={record['stop_reason']} "
+                          f"backend=vllm concurrency={concurrency}",
                           flush=True)
                 if not saved:
                     raise RuntimeError(f"Request ended without a complete answer: {request_id}")
@@ -187,7 +196,7 @@ async def generate_epoch(engine, lora, panel, prompts, out, epoch, settings, tok
                                                        "error": str(exc), "timestamp": now()})
                 raise
 
-    tasks = [asyncio.create_task(worker()) for _ in range(min(8, len(pending)))]
+    tasks = [asyncio.create_task(worker()) for _ in range(min(concurrency, len(pending)))]
     try:
         await asyncio.gather(*tasks)
         if len(done) != len(panel):

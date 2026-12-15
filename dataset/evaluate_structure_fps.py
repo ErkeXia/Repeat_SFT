@@ -1,4 +1,4 @@
-"""Two independent MATH500 Pass@4 jobs over the structure/FPS LoRA runs."""
+"""Run a structure/FPS MATH500 Pass@4 pair or just k32-m10 with the A100 profile."""
 from __future__ import annotations
 
 import argparse
@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from dataset.base_pass4 import ATTEMPTS, trials, validate_grades
-from dataset.structure_fps_report import EPOCHS, PARTS, PROTOCOL, QUESTIONS, epoch_report, overview, schedule
+from dataset.structure_fps_report import (A100_K32, EPOCHS, JOBS, PARTS, PROTOCOL, QUESTIONS,
+                                          epoch_report, overview, schedule)
 from generate_vllm import configure_vllm_runtime, runtime_identity
 from recipe.adapters import adapter_spec
 from recipe.common import (append_jsonl, checkpoint_path, digest, environment, file_hash, iter_jsonl, now,
@@ -33,12 +34,13 @@ from recipe.vllm_generation import completed_rows, engine_options, generate_epoc
 
 EXTRA_CODE = ('__init__.py', 'evaluate_structure_fps.py', 'structure_fps_report.py',
               'base_pass4.py', 'curated_benchmark_report.py', 'run_structure_fps_math500.sh')
+A100_DEFAULTS = {'max_num_seqs': 16, 'gpu_memory_utilization': 0.94}
 
 
 def inputs(experiment, part):
-    """Only the two requested run directories are required, never the training bundle or optimizer."""
+    """Verify only the requested runs, without requiring the training bundle or optimizer."""
     runs, common, panel = {}, None, None
-    for group in PARTS[part]:
+    for group in JOBS[part]:
         run = experiment / group
         meta = verify_run_inputs(run)
         cfg = meta['config']
@@ -82,7 +84,7 @@ def frozen(job):
     if read_json(suite / 'complete.json') != {'plan_sha256': file_hash(suite / 'plan.json')}:
         raise ValueError('Frozen evaluation plan changed')
     plan = read_json(suite / 'plan.json')
-    if plan['protocol'] != PROTOCOL or plan['groups'] != PARTS[plan['part']] or plan['epochs'] != EPOCHS:
+    if plan['protocol'] != PROTOCOL or plan['groups'] != JOBS[plan['part']] or plan['epochs'] != EPOCHS:
         raise ValueError('Unexpected evaluation schedule')
     verified_code(suite / 'code', plan['code_sha256'])
     for name, sha in plan['files'].items():
@@ -91,18 +93,27 @@ def frozen(job):
     return plan
 
 
-def prepare(job, experiment, part):
+def prepare(job, experiment, part, *, concurrency=None, gpu_memory_utilization=None):
+    requested = {k: v for k, v in (('max_num_seqs', concurrency), ('gpu_memory_utilization', gpu_memory_utilization))
+                 if v is not None}
+    if requested and part != A100_K32:
+        raise ValueError('Engine overrides are only supported with --a100-k32')
     runs, shared, panel = inputs(experiment, part)
     if (job / 'suite').exists():
         plan = frozen(job)
         if (part != plan['part'] or str(experiment) != plan['experiment'] or runs != plan['runs']
                 or any(plan['common'][key] != value for key, value in shared.items())):
             raise ValueError('Different runs or inputs on resume. Choose another --job-name.')
+        if any(plan['common']['engine'][k] != v for k, v in requested.items()):
+            raise ValueError('Engine settings differ from the frozen job. Omit overrides or use a new --job-name.')
         return plan
     if any(p.name != 'pipeline.lock' and not p.name.startswith('.stage-') for p in job.iterdir()):
         raise ValueError('Nonempty output without a frozen suite. Choose another --job-name.')
     generation = read_json(ROOT / 'configs/generation.json')
     engine = validate_config(read_json(ROOT / 'configs/vllm.json'))
+    if part == A100_K32:
+        engine.update(A100_DEFAULTS, **requested)
+        validate_config(engine, concurrency=engine['max_num_seqs'])
     if (generation['max_new_tokens'], generation['temperature'], generation['top_p'], generation['top_k']) != (8192, .6, .95, 20):
         raise ValueError('Expected 8192-token, temperature .6, top-p .95, top-k 20 sampling')
     seeds = [stable_seed(generation['seed'], q['sample_id']) for q in trials(panel)]
@@ -118,7 +129,7 @@ def prepare(job, experiment, part):
             shutil.copyfile(ROOT / 'dataset' / name, stage / 'code/dataset' / name)
         write_jsonl(stage / 'math500.jsonl', panel)
         plan = {'protocol': PROTOCOL, 'created_at': now(), 'experiment': str(experiment),
-                'part': part, 'groups': PARTS[part], 'epochs': EPOCHS, 'runs': runs, 'common': shared,
+                'part': part, 'groups': JOBS[part], 'epochs': EPOCHS, 'runs': runs, 'common': shared,
                 'code_sha256': code_sha, 'files': tree_hashes(stage)}
         write_json(stage / 'plan.json', plan)
         write_json(stage / 'complete.json', {'plan_sha256': file_hash(stage / 'plan.json')})
@@ -147,7 +158,8 @@ def generation_inputs(job, plan, panel):
         raise ValueError('Expected Qwen3-4B-Base')
     prompts = {q['sample_id']: tokenizer.apply_chat_template(q['messages'], tokenize=True, add_generation_prompt=True)
                for q in panel}
-    options = engine_options(meta, common['engine'], prompts, config.max_position_embeddings, common['generation'])
+    options = engine_options(meta, common['engine'], prompts, config.max_position_embeddings, common['generation'],
+                             concurrency=common['engine']['max_num_seqs'])
     identity = {'runtime': runtime_identity(), 'options': options, 'math_verify': importlib.metadata.version('math-verify'),
                 'prompts_sha256': digest(prompts), 'base_config_sha256': digest(config.to_dict()),
                 'eos_id': eos, 'end_id': end}
@@ -283,6 +295,7 @@ async def run_nodes(job, plan, panel, rows, prepared, engine_factory, lora_facto
     nodes = schedule(part)
     expanded = trials(panel)
     settings = plan['common']['generation']
+    concurrency = plan['common']['engine']['max_num_seqs']
     engine = None
     try:
         for i in range(len(rows), len(nodes)):
@@ -308,7 +321,8 @@ async def run_nodes(job, plan, panel, rows, prepared, engine_factory, lora_facto
                 adapter = lora_factory(f'{group}-epoch-{epoch:03d}', i + 1, str(ckpt))
                 await generate_epoch(engine, adapter, expanded, prepared['prompts'], out, epoch, settings,
                                      prepared['tokenizer'], prepared['eos_id'], prepared['end_id'],
-                                     sampling_factory, output_kind, f'part={part} {group} MATH500 pass@4')
+                                     sampling_factory, output_kind, f'part={part} {group} MATH500 pass@4',
+                                     concurrency=concurrency)
             elif not (out / 'complete.json').exists():
                 write_json(out / 'complete.json', {'samples': len(done), 'responses_sha256': file_hash(out / 'responses.jsonl')})
             write_json(job / 'progress.json', {**status, 'status': 'grading'})
@@ -378,10 +392,15 @@ def worker(job, grade_index, report_only):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--experiment', default='runs/structure-fps-320x30-s42')
-    parser.add_argument('--part', type=int, choices=PARTS, help='1: k04-m80 then k08-m40; 2: k16-m20 then k32-m10')
+    jobs = parser.add_mutually_exclusive_group()
+    jobs.add_argument('--part', type=int, choices=PARTS, help='1: k04-m80 then k08-m40; 2: k16-m20 then k32-m10')
+    jobs.add_argument('--a100-k32', action='store_const', dest='part', const=A100_K32,
+                      help='Only k32-m10, using a separate A100 40 GB job directory')
+    parser.add_argument('--concurrency', type=int, help='A100 only, maximum simultaneous requests (default 16)')
+    parser.add_argument('--gpu-memory-utilization', type=float, help='A100 only, vLLM memory fraction (default 0.94)')
     parser.add_argument('--job-name', default='math500-pass4-v1')
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument('--prepare-only', action='store_true', help='Verify this pair and freeze its inputs without GPU work')
+    modes.add_argument('--prepare-only', action='store_true', help='Verify and freeze inputs without GPU work')
     modes.add_argument('--report-only', action='store_true', help='Rebuild reports for fully graded nodes without inference')
     parser.add_argument('--worker', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--grade-index', type=int, help=argparse.SUPPRESS)
@@ -390,22 +409,29 @@ def main():
         worker(args.worker, args.grade_index, args.report_only)
         return
     if args.part is None or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', args.job_name):
-        parser.error('Specify --part 1 or --part 2 and a valid --job-name')
+        parser.error('Specify --part 1, --part 2 or --a100-k32 and a valid --job-name')
+    if (args.concurrency is not None or args.gpu_memory_utilization is not None) and (
+            args.part != A100_K32 or args.report_only):
+        parser.error('Engine overrides require --a100-k32 and cannot be used with --report-only')
     if os.name != 'posix' and not args.prepare_only:
         parser.error('Launch on a Linux VM with the vLLM environment')
     configure_runtime()
     experiment = artifact_path(args.experiment)
-    job = experiment / 'postprocess' / args.job_name / f'part-{args.part}'
+    folder = A100_K32 if args.part == A100_K32 else f'part-{args.part}'
+    job = experiment / 'postprocess' / args.job_name / folder
     if not experiment.is_dir() or not job.resolve().is_relative_to(experiment):
         parser.error('Missing experiment or invalid postprocess path')
     if args.report_only and not (job / 'suite').is_dir():
         parser.error('No evaluation to report for this part')
     with Pipeline(job) as pipeline:
-        plan = frozen(job) if args.report_only else prepare(job, experiment, args.part)
+        plan = frozen(job) if args.report_only else prepare(
+            job, experiment, args.part, concurrency=args.concurrency, gpu_memory_utilization=args.gpu_memory_utilization)
         if plan['part'] != args.part:
             raise ValueError('Wrong part')
+        engine = plan['common']['engine']
         print(f'PART {args.part}: {" -> ".join(plan["groups"])}; epochs={plan["epochs"]}; '
-              f'{len(schedule(args.part)) * QUESTIONS * ATTEMPTS} attempts; {job}', flush=True)
+              f'{len(schedule(args.part)) * QUESTIONS * ATTEMPTS} attempts; concurrency={engine["max_num_seqs"]}; '
+              f'gpu_memory_utilization={engine["gpu_memory_utilization"]}; {job}', flush=True)
         if args.prepare_only:
             return
         code = job / 'suite/code'

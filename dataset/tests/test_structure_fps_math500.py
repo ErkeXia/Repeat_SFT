@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -63,7 +64,7 @@ class StructurePass4(unittest.TestCase):
 
     def fixture(self, part, size=128):
         panel = [adapt_math({'problem': f'<math> exercise {i}', 'answer': '7'}, i) for i in range(size)]
-        for group in reports.PARTS[part]:
+        for group in reports.JOBS[part]:
             run = self.root / group
             k, m = (int(n[1:]) for n in group.split('-'))
             write_jsonl(run / 'data/train.jsonl', ({'sample_id': str(i), 'question_id': digest(i),
@@ -121,6 +122,106 @@ class StructurePass4(unittest.TestCase):
             asyncio.run(runner.run_nodes(job, plan, panel, rows, prepared, lambda _: engine, lambda *args: args,
                                         SimpleNamespace, 'FINAL_ONLY', grader))
         return rows
+
+    def test_a100_k32_only_with_increased_concurrency_and_frozen_settings(self):
+        key = reports.A100_K32
+        job, plan, panel = self.fixture(key, size=5)
+        self.assertFalse((self.root / 'k16-m20').exists())
+        self.assertEqual(list(plan['runs']), ['k32-m10'])
+        self.assertEqual(len(reports.schedule(key)) * reports.QUESTIONS * runner.ATTEMPTS, 4608)
+        common = plan['common']
+        self.assertEqual(common['generation'], read_json(ROOT / 'configs/generation.json'))
+        cfg = common['engine']
+        self.assertEqual(cfg, {**read_json(ROOT / 'configs/vllm.json'),
+                               'max_num_seqs': 16, 'gpu_memory_utilization': .94})
+        # Exercise the same engine argument construction as a real worker, without loading HF or CUDA.
+        config = SimpleNamespace(model_type='qwen3', max_position_embeddings=32768, to_dict=lambda: {})
+        tokenizer = SimpleNamespace(eos_token_id=3, convert_tokens_to_ids=lambda _: 2,
+                                    decode=lambda *a, **kw: '<|im_end|>',
+                                    apply_chat_template=lambda *a, **kw: [1, 2, 3])
+        hf = SimpleNamespace(AutoConfig=SimpleNamespace(from_pretrained=lambda *a, **kw: config),
+                             AutoTokenizer=SimpleNamespace(from_pretrained=lambda *a, **kw: tokenizer))
+        with (patch.dict(sys.modules, transformers=hf, math_verify=SimpleNamespace()),
+              patch.object(runner, 'configure_vllm_runtime'), patch.object(runner, 'runtime_identity', return_value={}),
+              patch.object(runner, 'environment', return_value={}), patch('importlib.metadata.version', return_value='test')):
+            options = runner.generation_inputs(job, plan, panel)['options']
+        self.assertEqual((options['max_num_seqs'], options['gpu_memory_utilization']), (16, .94))
+        self.assertEqual(options['max_model_len'], 3 + 8192)
+        engine = Engine()
+        rows = self.run_part((job, plan, panel), engine)
+        self.assertEqual(engine.peak, 16)
+        self.assertEqual(len(engine.calls), 9 * 5 * 4)
+        self.assertEqual([(r['group'], r['epoch']) for r in rows],
+                         [('k32-m10', e) for e in (30, 1, 3, 5, 7, 9, 13, 19, 25)])
+        progress = read_json(job / 'k32-m10/epoch-030/generation/progress.json')
+        self.assertEqual((progress['completed'], progress['concurrency']), (20, 16))
+        self.assertEqual(read_json(job / 'complete.json')['nodes'], 9)
+        again = Engine()
+        self.assertEqual(self.run_part((job, plan, panel), again), rows)
+        self.assertEqual(again.calls, [])
+        with patch.object(runner, 'QUESTIONS', len(panel)):
+            for changes in ({'concurrency': 12}, {'gpu_memory_utilization': .90}):
+                with self.assertRaisesRegex(ValueError, 'frozen job'):
+                    runner.prepare(job, self.root, key, **changes)
+        with self.assertRaisesRegex(ValueError, 'only supported'):
+            runner.prepare(job, self.root, 2, concurrency=16)
+
+    def test_a100_prepare_cli_needs_only_k32_and_preserves_custom_settings(self):
+        self.fixture(reports.A100_K32)
+        cmd = [sys.executable, '-B', str(ROOT / 'dataset/evaluate_structure_fps.py'),
+               '--experiment', str(self.root), '--a100-k32', '--prepare-only']
+        env = {**os.environ, 'REPEAT_SFT_ROOT': str(self.root), 'HF_HOME': str(self.root / 'cache')}
+        for extra in (['--concurrency', '12', '--gpu-memory-utilization', '0.90'], []):
+            result = subprocess.run(cmd + extra, env=env, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'4608 attempts; concurrency=12; gpu_memory_utilization=0.9', result.stdout)
+        root = self.root / 'postprocess/math500-pass4-v1'
+        self.assertFalse((root / 'part-2').exists())
+        self.assertEqual(runner.frozen(root / reports.A100_K32)['groups'], ['k32-m10'])
+        conflict = subprocess.run(cmd + ['--part', '2'], env=env, capture_output=True)
+        self.assertEqual(conflict.returncode, 2)
+
+    def test_merge_legacy_part2_prefix_and_a100_excludes_overlap(self):
+        key = reports.A100_K32
+        fixture = self.fixture(key, size=2)
+        rows = self.run_part(fixture, Engine())
+        a100 = fixture[0] / 'report/summary.json'
+        data = read_json(a100)
+        common = {**data['common'], 'engine': read_json(ROOT / 'configs/vllm.json')}
+
+        def legacy(part, count):
+            out = self.root / f'old-{part}-{count}'
+            src = {**data['sources'][key], 'gpu': f'old-{part}'}
+            samples = [{**rows[i % 9], 'group': g, 'epoch': e, 'old': True}
+                       for i, (g, e) in enumerate(reports.schedule(part)[:count])]
+            reports.overview(out, [part], common, samples, {str(part): src})
+            return out / 'summary.json'
+
+        first = legacy(1, 18)
+        for count in (9, 11, 18):
+            second = legacy(2, count)
+            result = reports.merge([a100, second, first], self.root / f'combined-{count}')
+            self.assertTrue(result['complete'])
+            self.assertEqual([(r['group'], r['epoch']) for r in result['rows']],
+                             reports.schedule(1) + reports.schedule(2))
+            self.assertEqual(result['rows'][27:], rows)
+            self.assertEqual(result['sources']['2']['skipped_nodes'], count - 9)
+            self.assertEqual(result['sources']['2']['groups'], ['k16-m20'])
+            self.assertEqual(result['sources'][key]['engine']['max_num_seqs'], 16)
+        with self.assertRaisesRegex(ValueError, 'Incomplete schedule'):
+            reports.merge([first, legacy(2, 8), a100], self.root / 'early')
+        with self.assertRaisesRegex(ValueError, 'Incomplete schedule'):
+            reports.merge([first, legacy(2, 9)], self.root / 'no-a100')
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            reports.merge([first, second, a100, a100], self.root / 'duplicate')
+        for field, value in [('generation', {'temperature': 0}), ('engine', {'max_num_batched_tokens': 8192})]:
+            changed = read_json(a100)
+            changed.pop('summary_sha256')
+            changed['common'][field].update(value)
+            invalid = self.root / 'mismatch.json'
+            write_json(invalid, {**changed, 'summary_sha256': digest(changed)})
+            with self.assertRaisesRegex(ValueError, 'identical'):
+                reports.merge([first, second, invalid], self.root / 'mismatch')
 
     def test_generation_and_grade_recovery_order_and_combined_reports(self):
         first = self.fixture(1, size=2)
