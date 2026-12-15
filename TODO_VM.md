@@ -5,13 +5,13 @@
 ## 1. 确认 GPU 和 volume
 
 - [ ] clone repo 并进入目录；以后更新用 `git pull`。
-- [ ] 核对 GPU 型号/显存，确认 `/data` 是挂载点。
+- [ ] 核对 GPU 型号和显存，确认 `/data` 已挂载。Vast.ai 允许使用普通目录，若当前会话缺少 `VAST_CONTAINERLABEL`，仅在 Vast 实例上先执行 `export REPEAT_SFT_VAST=1`。
 - [ ] 为当前账号创建可写目录；不要重新格式化已有 volume。
 
 ```bash
 nvidia-smi
 lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS
-mountpoint -q /data || { echo '/data 未挂载，停止'; exit 1; }
+python3 -B -c 'from recipe.paths import artifact_path; print(artifact_path("/data/repeat_sft"))' || exit 1
 df -h /data
 sudo install -d -o "$(id -u)" -g "$(id -g)" /data/repeat_sft
 export REPEAT_SFT_ROOT=/data/repeat_sft

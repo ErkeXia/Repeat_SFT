@@ -43,9 +43,39 @@ class PathTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "Linux mount guard; Windows does not have /data mounts")
     def test_missing_data_mount_is_rejected_without_writes(self):
-        with patch.dict(os.environ, {"REPEAT_SFT_ROOT": "/data/repeat_sft"}), patch.object(Path, "is_mount", return_value=False):
+        with patch.dict(os.environ, {}, clear=True), patch.object(Path, "is_mount", return_value=False):
             with self.assertRaisesRegex(RuntimeError, "not mounted"):
                 storage_root()
+
+    def test_data_directory_requires_mount_except_on_vast(self):
+        # Simulate the Linux storage layout without touching a real /data, including on Windows.
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
+            data = Path(tmp).resolve() / "data"
+            data.mkdir()
+            root = data / "repeat_sft"
+            run = root / "runs" / "part-2"
+            env = {"REPEAT_SFT_ROOT": str(root)}
+            with (patch("recipe.paths.DATA_MOUNT", data),
+                  patch("recipe.paths.os", SimpleNamespace(name="posix", environ=env)),
+                  patch.object(Path, "is_mount", return_value=False) as mounted):
+                for flags in ({}, {"VAST_CONTAINERLABEL": " ", "REPEAT_SFT_VAST": "0", "CONTAINER_ID": "123"}):
+                    with self.subTest(flags=flags), patch.dict(env, flags):
+                        with self.assertRaisesRegex(RuntimeError, "not mounted"):
+                            configure_runtime()
+                        with self.assertRaisesRegex(RuntimeError, "not mounted"):
+                            artifact_path(run)
+                        self.assertFalse(root.exists())
+                for flags in ({"VAST_CONTAINERLABEL": "C.123"}, {"REPEAT_SFT_VAST": "1"}):
+                    with self.subTest(flags=flags), patch.dict(env, flags):
+                        self.assertEqual(configure_runtime(), root)
+                        self.assertTrue((root / ".cache" / "tmp").is_dir())
+                        self.assertEqual(artifact_path("runs/part-2"), run)
+                        self.assertEqual(artifact_path(run), run)
+                        with self.assertRaisesRegex(ValueError, "escapes"):
+                            artifact_path("../outside")
+                mounted.return_value = True
+                self.assertEqual(storage_root(), root)
+                self.assertEqual(artifact_path(run), run)
 
     def test_caches_default_to_volume_and_explicit_environment_is_preserved(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:

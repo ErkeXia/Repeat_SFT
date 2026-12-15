@@ -5,6 +5,19 @@ import os
 from pathlib import Path
 
 DEFAULT_ROOT = "/data/repeat_sft"
+DATA_MOUNT = Path("/data")
+
+
+def _check_data_mount(path):
+    if os.name == "nt" or not path.is_relative_to(DATA_MOUNT):
+        return
+    # Vast.ai can provide /data as a directory on the container filesystem.
+    # Some SSH sessions do not inherit the platform's container label.
+    if os.environ.get("VAST_CONTAINERLABEL", "").strip() or os.environ.get("REPEAT_SFT_VAST") == "1":
+        return
+    if not DATA_MOUNT.is_mount():
+        raise RuntimeError("/data is not mounted. Mount the data volume before starting experiments. "
+                           "On Vast.ai only, set REPEAT_SFT_VAST=1 if VAST_CONTAINERLABEL is unavailable.")
 
 
 def storage_root():
@@ -13,9 +26,7 @@ def storage_root():
         raise ValueError("REPEAT_SFT_ROOT must be an absolute directory")
     if os.name == "nt" and "REPEAT_SFT_ROOT" not in os.environ:
         raise RuntimeError("Run experiments on the server; set REPEAT_SFT_ROOT explicitly for local tests")
-    # A missing mount must never turn /data into an unnoticed system-disk folder.
-    if os.name != "nt" and root.is_relative_to(Path("/data")) and not Path("/data").is_mount():
-        raise RuntimeError("/data is not mounted. Mount the data volume before starting experiments.")
+    _check_data_mount(root)
     return root.resolve()
 
 
@@ -27,9 +38,7 @@ def artifact_path(value):
     """
     path = Path(value).expanduser()
     if path.is_absolute():
-        # Also check the mount for explicitly supplied /data paths.
-        if os.name != "nt" and path.is_relative_to(Path("/data")) and not Path("/data").is_mount():
-            raise RuntimeError("/data is not mounted")
+        _check_data_mount(path)
         return path.resolve()
     root = storage_root()
     resolved = (root / path).resolve()

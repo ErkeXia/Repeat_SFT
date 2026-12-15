@@ -13,6 +13,8 @@
 
 两边拉取同一个 Git 提交，在仓库根目录执行命令。使用[独立的 vLLM 环境](../VLLM_EVALUATION.md)，默认解释器为 `/data/repeat_sft/venvs/vllm-0.11.0/bin/python`。如果已装在其他位置，先设置 `export VLLM_PYTHON_BIN=/实际路径/bin/python`。默认数据根目录为 `/data/repeat_sft`，启动脚本也支持指向数据盘的 `/data` 软链接。
 
+**Vast.ai** 上的 `/data` 可以是普通目录。程序通过 [`VAST_CONTAINERLABEL`](https://github.com/vast-ai/docs/blob/main/guides/instances/docker-environment.mdx#predefined-variables) 自动识别实例。如果 SSH 会话没有这个变量，在该终端执行 `export REPEAT_SFT_VAST=1`，再执行下方的检查和启动命令。该设置会传给后台进程。用 `df -h /data` 检查实际可用空间。其他 VM 保留挂载检查。
+
 每台机器只需准备自己负责的两个[训练目录](STRUCTURE_FPS_TRAINING.md)。以 `k04-m80` 为例，保留下列目录结构。
 
 ```text

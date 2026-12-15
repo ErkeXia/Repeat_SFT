@@ -26,11 +26,12 @@
 
 本地修改由你提交并 push，在 VM pull。不要把 vLLM 装进训练用的 `.venv`，也不要在 vLLM 环境安装训练用 `requirements.txt`。vLLM 预编译 CUDA/PyTorch 需要兼容的 NVIDIA 驱动；此版本依赖 torch 2.8.0，不能沿用原来 torch 2.6.0/cu124 的安装命令。驱动不兼容时先修复环境，不改成其他精度来绕过。
 
+在仓库根目录执行。Vast.ai 允许使用普通目录 `/data`。如果当前会话没有 `VAST_CONTAINERLABEL`，仅在 Vast 实例上先执行 `export REPEAT_SFT_VAST=1`。
+
 ```bash
-cd /home/ubuntu/Repeat_SFT
 git pull
 nvidia-smi
-mountpoint -q /data || { echo '/data 未挂载'; exit 1; }
+python3 -B -c 'from recipe.paths import artifact_path; print(artifact_path("/data/repeat_sft"))' || exit 1
 mkdir -p /data/repeat_sft/venvs /data/repeat_sft/.cache/pip /data/repeat_sft/.cache/tmp /data/repeat_sft/logs
 
 export PIP_CACHE_DIR=/data/repeat_sft/.cache/pip
