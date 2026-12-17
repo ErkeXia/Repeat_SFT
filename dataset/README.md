@@ -18,6 +18,8 @@
 - [40 簇中的前 32 簇：分别保存完整样本与距离 Skeleton Centroid 最近的 60%](STRUCTURE_CORES.md)
 - [结构核心样本内按题干 FPS 选样：四组各 320 条，从 Base 独立 LoRA 训练 30 轮](STRUCTURE_FPS_TRAINING.md)
 - [结构 FPS 四组模型的 MATH500 Pass@4 评测，两台机器独立启动和合并报告](STRUCTURE_FPS_MATH500.md)
+- [MATH500 全部 134 道 Level 5 的 Pass@4 评测，A100 与 5090 分工和合并](STRUCTURE_FPS_LEVEL5.md)
+- [原 VM 到 A100 的迁移清单，含 5000 题、标注历史、向量、分簇、训练权重和评测文件](FPS_A100_MIGRATION.md)
 - [250 条解答的 15 类动作校准集：原 trace、步骤总结、固定映射及测试输入](math-cot-20k/calibration/actions15-250-v1/README.md)
 - [Qwen3.7-plus thinking 标注：新版分段 prompt、30 条试标注、5,000 条文件 Batch、描述修复与前后统计](QWEN_ACTION_ANNOTATION.md)
 - [最后两条 annotation：数字与禁词专项描述修复、逐步对照及完整合集](FINAL_TWO_ACTION_REPAIR.md)

@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from dataset import evaluate_structure_fps as runner
+from dataset import prepare_math500_level5 as level5
 from dataset import structure_fps_report as reports
 from recipe.common import ROOT, digest, file_hash, iter_jsonl, read_json, stable_seed, write_json, write_jsonl
 from recipe.data import adapt_math
@@ -62,8 +63,11 @@ class StructurePass4(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
 
-    def fixture(self, part, size=128):
-        panel = [adapt_math({'problem': f'<math> exercise {i}', 'answer': '7'}, i) for i in range(size)]
+    def fixture(self, part, size=128, full_math=None):
+        if full_math is None:
+            panel = [adapt_math({'problem': f'<math> exercise {i}', 'answer': '7'}, i) for i in range(size)]
+        else:
+            panel = full_math[:35] + full_math[-93:]
         for group in reports.JOBS[part]:
             run = self.root / group
             k, m = (int(n[1:]) for n in group.split('-'))
@@ -71,6 +75,9 @@ class StructurePass4(unittest.TestCase):
                         'question': f'Separate training problem {i}', 'structure_fps': {'cluster_rank': 1+i//m}}
                         for i in range(k*m)))
             write_jsonl(run / 'data/panel.jsonl', panel + [{'task': 'gpqa', 'sample_id': 'do-not-sample'}])
+            if full_math:
+                write_jsonl(run / 'data/overlap_references.jsonl',
+                            ({'question_id': q['question_id']} for q in full_math))
             write_json(run / 'tokenizer/tokenizer.json', {})
             cfg = read_json(ROOT / 'configs/baseline.json')
             cfg.update(expected_train_size=320, epochs=30, checkpoint_epochs=[*range(11), *range(13, 30, 3), 30])
@@ -84,9 +91,113 @@ class StructurePass4(unittest.TestCase):
                 (path / 'training_state.pt').unlink()  # Inference-only copy.
         job = self.root / f'part-{part}'
         job.mkdir()
+        folder = self.root / level5.DEFAULT_DIR if full_math else None
         with patch.object(runner, 'QUESTIONS', size):
-            plan = runner.prepare(job, self.root, part)
+            plan = runner.prepare(job, self.root, part, level5_dir=folder)
+        if full_math:
+            panel = level5.load_panel(folder)
         return job, plan, panel
+
+    def export_level5(self):
+        subjects = [s for s, n in level5.SUBJECTS.items() for _ in range(n)]
+        math = [adapt_math({'problem': f'Synthetic competition exercise {i}', 'answer': '7',
+                            'level': 5 if i < 134 else 4, 'subject': subjects[i] if i < 134 else 'Algebra'}, i)
+                for i in range(500)]
+        source = self.root / level5.SOURCES[0]
+        folder = self.root / level5.DEFAULT_DIR
+        write_jsonl(source, [*reversed(math), {'task': 'gpqa', 'sample_id': 'private'}])
+        first = level5.export_panel(source, folder)
+        self.assertEqual(level5.export_panel(source, folder), first)
+        self.assertEqual(level5.load_panel(folder), math[:134])
+        return math
+
+    def test_level5_export_rejects_partial_or_changed_data(self):
+        math = self.export_level5()
+        subset = self.root / 'partial.jsonl'
+        write_jsonl(subset, math[:128])
+        with self.assertRaisesRegex(ValueError, '500 original'):
+            level5.export_panel(subset, self.root / 'other')
+        folder = self.root / level5.DEFAULT_DIR
+        math[0]['original']['level'] = 4
+        with self.assertRaisesRegex(ValueError, 'level'):
+            level5.panel_identity(math[:134])
+        write_jsonl(folder / 'math500.jsonl', math[:134])
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            level5.load_panel(folder)
+
+    def test_level5_cli_machine_isolation_and_frozen_worker(self):
+        math = self.export_level5()
+        env = {**os.environ, 'REPEAT_SFT_ROOT': str(self.root), 'HF_HOME': str(self.root / 'cache')}
+        script = ROOT / 'dataset/evaluate_structure_fps.py'
+        for machine, groups, attempts, concurrency in (
+                ('5090', ['k16-m20'], 4824, 8), ('a100', ['k04-m80', 'k08-m40', 'k32-m10'], 14472, 16)):
+            self.fixture(machine, full_math=math)
+            cmd = [sys.executable, '-B', str(script), '--experiment', str(self.root),
+                   '--level5', machine, '--prepare-only']
+            result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'{attempts} attempts; concurrency={concurrency}', result.stdout)
+            job = self.root / 'postprocess/math500-level5-pass4-v1' / machine
+            plan = runner.frozen(job)
+            self.assertEqual(plan['groups'], groups)
+            self.assertEqual(plan['common']['panel_sha256'], digest(math[:134]))
+            self.assertEqual(plan['common']['generation'], read_json(ROOT / 'configs/generation.json'))
+            self.assertEqual(reports.schedule(machine),
+                             [(g, e) for g in groups for e in [30, 1, 3, 5, 7, 9, 13, 19, 25]])
+            self.assertEqual(list(iter_jsonl(job / 'suite/math500.jsonl')), math[:134])
+            frozen = job / 'suite/code/dataset/evaluate_structure_fps.py'
+            self.assertEqual(subprocess.run([sys.executable, '-B', str(frozen), '--help'],
+                                            cwd=frozen.parent, capture_output=True).returncode, 0)
+            self.assertEqual(subprocess.run(cmd + ['--part', '1'], env=env, capture_output=True).returncode, 2)
+        self.assertFalse((self.root / 'postprocess/math500-pass4-v1').exists())
+
+    def test_level5_resume_subjects_and_two_machine_merge(self):
+        math = self.export_level5()
+        worker = self.fixture('5090', full_math=math)
+        job, plan, panel = worker
+        self.assertEqual(len(runner.trials(panel)), 536)
+        # Real generation, grading, report and recovery paths, with a synthetic GPU for one full node.
+        with patch.object(runner, 'schedule', return_value=[('k16-m20', 30)]), patch('os.fsync'):
+            with self.assertRaisesRegex(RuntimeError, 'synthetic interruption'):
+                self.run_part(worker, Engine(fail=True))
+            saved = list(iter_jsonl(job / 'k16-m20/epoch-030/generation/responses.jsonl'))
+            self.assertTrue(saved)
+            engine = Engine()
+            first, = self.run_part(worker, engine)
+            self.assertEqual(len(engine.calls) + len(saved), 536)
+            self.assertEqual(self.run_part(worker, Engine()), [first])
+        self.assertEqual(first['by_subject']['Intermediate Algebra']['pass_at_4'], 1/36)
+        self.assertEqual(first['pass_at_4'], 1/134)
+        partial = job / 'report/summary.json'
+        self.assertFalse(read_json(partial)['complete'])
+        # Synthesize the remaining reports from that node, without 18k more mock requests.
+        summaries = {}
+        a100 = self.fixture('a100', full_math=math)
+        for directory, config, _ in (worker, a100):
+            key = config['part']
+            src = {**read_json(partial)['sources']['5090'], 'gpu': key}
+            rows = [{**first, 'group': g, 'epoch': e} for g, e in reports.schedule(key)]
+            reports.overview(directory / 'full', [key], config['common'], rows, {key: src})
+            summaries[key] = directory / 'full/summary.json'
+        out = self.root / 'combined'
+        with self.assertRaisesRegex(ValueError, 'Incomplete schedule'):
+            reports.merge([partial, summaries['a100']], out)
+        with self.assertRaisesRegex(ValueError, 'exactly one'):
+            reports.merge([summaries['a100']], out)
+        combined = reports.merge(list(summaries.values()), out)
+        self.assertEqual(combined['groups'], ['k04-m80', 'k08-m40', 'k16-m20', 'k32-m10'])
+        self.assertEqual(len(combined['rows']), 36)
+        self.assertTrue(combined['complete'])
+        self.assertEqual(len((out / 'by_subject.csv').read_text().splitlines()), 36*7+1)
+        self.assertIn('MATH500 Level 5', (out / 'report.html').read_text(encoding='utf-8'))
+        self.assertEqual(combined['sources']['a100']['engine']['max_num_seqs'], 16)
+        self.assertEqual(combined['sources']['5090']['engine']['max_num_seqs'], 8)
+        other = read_json(summaries['5090'])
+        other.pop('summary_sha256')
+        other['common']['panel_sha256'] = 'changed'
+        write_json(summaries['5090'], {**other, 'summary_sha256': digest(other)})
+        with self.assertRaisesRegex(ValueError, 'identical'):
+            reports.merge(list(summaries.values()), self.root / 'wrong')
 
     def test_real_panel_size_and_standalone_pair_with_no_other_inputs(self):
         job, plan, panel = self.fixture(2)

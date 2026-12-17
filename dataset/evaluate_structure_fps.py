@@ -1,4 +1,4 @@
-"""Run a structure/FPS MATH500 Pass@4 pair or just k32-m10 with the A100 profile."""
+"""Run structure/FPS MATH500 Pass@4 on the fixed 128 questions or all 134 Level 5 questions."""
 from __future__ import annotations
 
 import argparse
@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from dataset.base_pass4 import ATTEMPTS, trials, validate_grades
-from dataset.structure_fps_report import (A100_K32, EPOCHS, JOBS, PARTS, PROTOCOL, QUESTIONS,
+from dataset import prepare_math500_level5 as level5
+from dataset.structure_fps_report import (A100_K32, EPOCHS, JOBS, LEVEL5_JOBS, PARTS, PROTOCOL, QUESTIONS,
                                           epoch_report, overview, schedule)
 from generate_vllm import configure_vllm_runtime, runtime_identity
 from recipe.adapters import adapter_spec
@@ -33,13 +34,20 @@ from recipe.resume import verified_code, verify_run_inputs
 from recipe.vllm_generation import completed_rows, engine_options, generate_epoch, sampling_options, validate_config
 
 EXTRA_CODE = ('__init__.py', 'evaluate_structure_fps.py', 'structure_fps_report.py',
-              'base_pass4.py', 'curated_benchmark_report.py', 'run_structure_fps_math500.sh')
+              'base_pass4.py', 'curated_benchmark_report.py', 'run_structure_fps_math500.sh',
+              'prepare_math500_level5.py')
 A100_DEFAULTS = {'max_num_seqs': 16, 'gpu_memory_utilization': 0.94}
+A100_JOBS = (A100_K32, 'a100')
 
 
-def inputs(experiment, part):
+def inputs(experiment, part, level5_dir=None):
     """Verify only the requested runs, without requiring the training bundle or optimizer."""
     runs, common, panel = {}, None, None
+    if part in LEVEL5_JOBS:
+        selected = level5.load_panel(level5_dir or artifact_path(level5.DEFAULT_DIR))
+        by_id = {q['question_id']: q for q in selected}
+    elif level5_dir is not None:
+        raise ValueError('A Level 5 panel requires the Level 5 schedule')
     for group in JOBS[part]:
         run = experiment / group
         meta = verify_run_inputs(run)
@@ -59,11 +67,20 @@ def inputs(experiment, part):
         if len(math) != QUESTIONS or any(len({q[key] for q in math}) != QUESTIONS
                                          for key in ('sample_id', 'question_id')):
             raise ValueError(f'{group}: expected {QUESTIONS} distinct MATH500 questions')
+        if part in LEVEL5_JOBS:
+            # The FPS run retained all benchmark question IDs but only 128 full MATH500 records.
+            references = {q['question_id'] for q in iter_jsonl(run / 'data/overlap_references.jsonl')}
+            if not by_id.keys() <= references or any(
+                    by_id.get(q['question_id']) != q for q in math if q['original']['level'] == 5):
+                raise ValueError(f'{group}: Level 5 panel does not match the original benchmark records')
+            math = selected
         index = OverlapIndex(train)
         if any(index.match(q) for q in math):
             raise ValueError(f'{group}: training/MATH500 overlap')
         shared = {'model': meta['model'], 'training': cfg, 'tokenizer_sha256': digest(meta['tokenizer_files']),
                   'panel_sha256': digest(math), 'questions': len(math), 'attempts': ATTEMPTS}
+        if part in LEVEL5_JOBS:
+            shared.update(math500_level=5, subjects=level5.SUBJECTS)
         if common is not None and shared != common:
             raise ValueError('Different MATH500 questions, tokenizer, Base or training configuration')
         common, panel = shared, math
@@ -93,12 +110,12 @@ def frozen(job):
     return plan
 
 
-def prepare(job, experiment, part, *, concurrency=None, gpu_memory_utilization=None):
+def prepare(job, experiment, part, *, concurrency=None, gpu_memory_utilization=None, level5_dir=None):
     requested = {k: v for k, v in (('max_num_seqs', concurrency), ('gpu_memory_utilization', gpu_memory_utilization))
                  if v is not None}
-    if requested and part != A100_K32:
-        raise ValueError('Engine overrides are only supported with --a100-k32')
-    runs, shared, panel = inputs(experiment, part)
+    if requested and part not in A100_JOBS:
+        raise ValueError('Engine overrides are only supported with --a100-k32 or --level5 a100')
+    runs, shared, panel = inputs(experiment, part, level5_dir)
     if (job / 'suite').exists():
         plan = frozen(job)
         if (part != plan['part'] or str(experiment) != plan['experiment'] or runs != plan['runs']
@@ -111,7 +128,7 @@ def prepare(job, experiment, part, *, concurrency=None, gpu_memory_utilization=N
         raise ValueError('Nonempty output without a frozen suite. Choose another --job-name.')
     generation = read_json(ROOT / 'configs/generation.json')
     engine = validate_config(read_json(ROOT / 'configs/vllm.json'))
-    if part == A100_K32:
+    if part in A100_JOBS:
         engine.update(A100_DEFAULTS, **requested)
         validate_config(engine, concurrency=engine['max_num_seqs'])
     if (generation['max_new_tokens'], generation['temperature'], generation['top_p'], generation['top_k']) != (8192, .6, .95, 20):
@@ -242,7 +259,8 @@ def commit_epoch(job, panel, group, epoch, rebuild=False):
             or len(validate_grades(grades, responses, panel)) != len(responses)
             or any(r['group'] != group or r['epoch'] != epoch for r in grades)):
         raise ValueError(f'Invalid or incomplete grades: {node}')
-    row = epoch_report(report, group, epoch, panel, responses, grades)
+    row = epoch_report(report, group, epoch, panel, responses, grades,
+                       level5=read_json(job / 'suite/plan.json')['part'] in LEVEL5_JOBS)
     write_json(marker, {'source': source, 'report': tree_hashes(report)})
     return row
 
@@ -396,9 +414,12 @@ def main():
     jobs.add_argument('--part', type=int, choices=PARTS, help='1: k04-m80 then k08-m40; 2: k16-m20 then k32-m10')
     jobs.add_argument('--a100-k32', action='store_const', dest='part', const=A100_K32,
                       help='Only k32-m10, using a separate A100 40 GB job directory')
+    jobs.add_argument('--level5', dest='part', choices=LEVEL5_JOBS,
+                      help='All 134 Level 5 questions. 5090: k16 only. a100: k04, k08, k32 in sequence.')
+    parser.add_argument('--level5-dir', help=f'Exported Level 5 directory (default {level5.DEFAULT_DIR})')
     parser.add_argument('--concurrency', type=int, help='A100 only, maximum simultaneous requests (default 16)')
     parser.add_argument('--gpu-memory-utilization', type=float, help='A100 only, vLLM memory fraction (default 0.94)')
-    parser.add_argument('--job-name', default='math500-pass4-v1')
+    parser.add_argument('--job-name', help='Defaults to math500-level5-pass4-v1 for --level5, math500-pass4-v1 otherwise')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--prepare-only', action='store_true', help='Verify and freeze inputs without GPU work')
     modes.add_argument('--report-only', action='store_true', help='Rebuild reports for fully graded nodes without inference')
@@ -408,16 +429,21 @@ def main():
     if args.worker:
         worker(args.worker, args.grade_index, args.report_only)
         return
+    is_level5 = args.part in LEVEL5_JOBS
+    if args.job_name is None:
+        args.job_name = 'math500-level5-pass4-v1' if is_level5 else 'math500-pass4-v1'
     if args.part is None or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', args.job_name):
-        parser.error('Specify --part 1, --part 2 or --a100-k32 and a valid --job-name')
+        parser.error('Specify --part, --a100-k32 or --level5 and a valid --job-name')
+    if args.level5_dir and not is_level5:
+        parser.error('--level5-dir requires --level5')
     if (args.concurrency is not None or args.gpu_memory_utilization is not None) and (
-            args.part != A100_K32 or args.report_only):
-        parser.error('Engine overrides require --a100-k32 and cannot be used with --report-only')
+            args.part not in A100_JOBS or args.report_only):
+        parser.error('Engine overrides require an A100 job and cannot be used with --report-only')
     if os.name != 'posix' and not args.prepare_only:
         parser.error('Launch on a Linux VM with the vLLM environment')
     configure_runtime()
     experiment = artifact_path(args.experiment)
-    folder = A100_K32 if args.part == A100_K32 else f'part-{args.part}'
+    folder = f'part-{args.part}' if args.part in PARTS else args.part
     job = experiment / 'postprocess' / args.job_name / folder
     if not experiment.is_dir() or not job.resolve().is_relative_to(experiment):
         parser.error('Missing experiment or invalid postprocess path')
@@ -425,12 +451,16 @@ def main():
         parser.error('No evaluation to report for this part')
     with Pipeline(job) as pipeline:
         plan = frozen(job) if args.report_only else prepare(
-            job, experiment, args.part, concurrency=args.concurrency, gpu_memory_utilization=args.gpu_memory_utilization)
+            job, experiment, args.part, concurrency=args.concurrency, gpu_memory_utilization=args.gpu_memory_utilization,
+            level5_dir=artifact_path(args.level5_dir) if args.level5_dir else None)
         if plan['part'] != args.part:
             raise ValueError('Wrong part')
         engine = plan['common']['engine']
+        if is_level5:
+            print(f'MATH500 Level 5: {plan["common"]["questions"]} questions, '
+                  f'panel_sha256={plan["common"]["panel_sha256"]}', flush=True)
         print(f'PART {args.part}: {" -> ".join(plan["groups"])}; epochs={plan["epochs"]}; '
-              f'{len(schedule(args.part)) * QUESTIONS * ATTEMPTS} attempts; concurrency={engine["max_num_seqs"]}; '
+              f'{len(schedule(args.part)) * plan["common"]["questions"] * ATTEMPTS} attempts; concurrency={engine["max_num_seqs"]}; '
               f'gpu_memory_utilization={engine["gpu_memory_utilization"]}; {job}', flush=True)
         if args.prepare_only:
             return
