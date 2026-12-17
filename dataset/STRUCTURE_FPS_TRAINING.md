@@ -131,6 +131,58 @@ complete.json                      四组所有固定检查点均已保存
 
 训练完成后可单独启动[四组模型的 MATH500 Pass@4 评测](STRUCTURE_FPS_MATH500.md)，两台机器各跑两个配置。
 
+## 从同一批 5000 条数据制作 endoftext 对照版
+
+在原训练 VM 上运行下面的准备命令。它只使用 CPU 和已保存的 tokenizer。保留 `--prepare-only` 即可只生成数据，不会启动 SFT。
+
+```bash
+cd ~/Repeat_SFT
+export REPEAT_SFT_ROOT=/data/repeat_sft
+.venv/bin/python -B -u dataset/train_structure_fps.py \
+  --endoftext-from runs/structure-fps-320x30-s42 \
+  --out runs/structure-fps-endoftext-320x30-s42 \
+  --prepare-only
+```
+
+原训练集的 `response` 不包含聊天结束符。结束符由聊天模板在编码时添加。新版样本携带 `"assistant_end_token": "<|endoftext|>"`，编码器只把助手最后一个监督位置的 `input_ids` 和 `labels` 从 151645 改成 151643。用户输入中的 `<|im_end|>`、原始解答、模板尾部换行、标签掩码、token 数和题目标识保持原样。旧数据没有这个字段时行为不变。holdout 和评测面板保持旧版，做拟合对比时注意 train 与 holdout 的结束符目标不同。
+
+程序从原实验 `bundle` 找到当时的核心集，再从其记录找到最终的 5000 条有效标注与解答。若移动过目录，可用 `--cores` 指向原核心导出目录、`--source-run` 指向包含 `exports/valid_annotations.jsonl` 的原标注任务。版本哈希、向量行号、分组或提示词不匹配时会报错。程序不重新计算向量、聚类、核心或 FPS。重复执行同一命令会核验并复用已完成的新版数据。
+
+新文件位于 `/data/repeat_sft/runs/structure-fps-endoftext-320x30-s42/bundle/`。
+
+| 文件 | 内容 |
+|---|---|
+| `pool/samples.jsonl` | 全部 5000 条，按原向量行号排列。保留题目、训练消息、处理后的解答、annotation 和结构簇信息 |
+| `pool/summary.json`、`pool/verification.jsonl` | 逐条单 token 替换检查的汇总、目标位置和长度 |
+| `pool/labels.npy`、`pool/structure_embeddings.npy`、`pool/centroids.npy` | 原 t=40 簇号、结构向量及前 32 簇的原质心。原 Ward 扫描仍完整时还会复制整棵树和 `pool/labels_by_t.npy` |
+| `context_embeddings.npy`、`source_sample_index.jsonl` | 题干向量、行号与题号的原始对应关系 |
+| `core_samples.jsonl`、`candidate_audit.jsonl`、`selection.json` | 原 60% 核心样本的新版、原始资格审查记录、FPS 顺序与四组名单 |
+| `prepared/<组名>/train.jsonl` | 四组各 320 条，保持原组内顺序。每组的 `inspection.jsonl` 可查看实际监督文本和尾部 token |
+
+以后从全量池选样时，`structure_fps.source_matrix_row` 可直接索引两套原向量。只有前 32 簇的核心样本做过训练资格检查，其他样本的 `eligible_for_fps` 为 null。要沿用原筛选标准，选 `eligible_for_fps == true` 的记录。全量池保留超长样本，正式训练仍执行 10,240 token 上限。提取子集时保留整行，尤其是 `assistant_end_token` 字段。
+
+后续若决定按原四组与原配置从 Base 重新训练，可在上面的命令里去掉 `--prepare-only`。新版使用独立目录和新版代码快照，不加载旧组的 LoRA 权重或恢复点。
+
+## K=4 训练解答末尾的结束符概率
+
+[evaluate_structure_fps_eos.py](evaluate_structure_fps_eos.py) 对比 epoch 0 和 30。在原训练 VM 的项目根目录执行，使用原训练环境和 GPU。默认读取 `runs/structure-fps-320x30-s42/k04-m80/data/train.jsonl`，用 seed 42 在四个簇各随机抽 50 条，两轮共用这 200 条。题目、提示和已处理的解答均来自训练时保存的副本。评测不涉及 holdout 或 MATH500。
+
+```bash
+source .venv/bin/activate
+python -B -u dataset/evaluate_structure_fps_eos.py
+```
+
+可用 `--prepare-only` 先核对训练数据、tokenizer、两个 LoRA 检查点和 200 条样本的编码，全程无需加载模型权重。正式运行时去掉该参数。逐题保存，中断后原命令续跑。另一个输出目录可用 `--out` 指定。
+
+程序用训练时的模板和监督标签找到助手结束符，只将其前面的 token 输入模型。用户消息末尾的结束符和助手结束后的换行均不作为预测目标。该训练模板的目标是 `<|im_end|>`，同一位置也读取 `<|endoftext|>` 的概率。按完整词表归一化，不施加温度、top-k 或 top-p。两者相加得到 P(stop)。这个值描述给定完整参考解答后的下一步，无法直接推算自由生成的结束率。
+
+默认输出在 `k04-m80/evaluations/eos-train200-s42-v1/` 下。
+
+- `report.html` 可单独下载，包含训练前后统计和可展开的逐题原文。
+- `summary.json` 和 `comparison.csv` 保存总表和逐题配对结果。概率范围为 0 到 1，变化量用 epoch 30 减 epoch 0。
+- `epoch-000/` 和 `epoch-030/` 各含 `samples.jsonl` 和 `summary.json`。每条记录保留原始概率、自然对数概率、全词表排名、最高概率 token 及目标位置。排名从 1 开始，同分并列。
+- `setup/train.jsonl` 保存选中样本全文，`setup/identity.json` 保存种子、数据和检查点哈希、结束符 ID 及每条输入前缀的哈希。
+
 ## 暂停、恢复与验证
 
 对启动器 PID 发送 `kill -TERM PID`，当前训练会在完成本步后保存恢复点。之后重跑同一条命令、使用同一个 `--out`：跳过已完成组，从未完成组自己的最新恢复点继续，再训练后续组。优化器、学习率、随机数与数据顺序都沿用该组保存的状态。

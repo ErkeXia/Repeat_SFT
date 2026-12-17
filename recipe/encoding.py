@@ -5,6 +5,15 @@ import re
 import unicodedata
 
 IGNORE_INDEX = -100
+CHAT_END = "<|im_end|>"
+BASE_EOS = "<|endoftext|>"
+
+
+def assistant_end_token(row):
+    token = row.get("assistant_end_token", CHAT_END)
+    if token not in (CHAT_END, BASE_EOS):
+        raise ValueError(f"Unsupported assistant_end_token: {token!r}")
+    return token
 
 
 def normalize_question(text):
@@ -37,8 +46,8 @@ def encode_example(tokenizer, row, max_length=10240):
     ids = tokenizer.encode(full_text, add_special_tokens=False)
     if ids[:len(prompt_ids)] != prompt_ids or not full_text.startswith(prompt_text):
         raise ValueError("Chat template prompt is not an exact token prefix; inspect before training")
-    end_id = tokenizer.convert_tokens_to_ids("<|im_end|>")
-    if tokenizer.decode([end_id], skip_special_tokens=False) != "<|im_end|>":
+    end_id = tokenizer.convert_tokens_to_ids(CHAT_END)
+    if tokenizer.decode([end_id], skip_special_tokens=False) != CHAT_END:
         raise ValueError("Expected Qwen chat end token is missing")
     end_positions = [i for i in range(len(prompt_ids), len(ids)) if ids[i] == end_id]
     if len(end_positions) != 1:
@@ -46,10 +55,21 @@ def encode_example(tokenizer, row, max_length=10240):
     assistant_end = end_positions[0]
     # Qwen may normalize newlines around <think>. Compare meaningful content,
     # including both reasoning and final answer, so template changes fail loudly.
-    assistant_text = full_text[len(prompt_text):].split("<|im_end|>")[0]
+    assistant_text = full_text[len(prompt_text):].split(CHAT_END)[0]
     content_key = lambda s: re.sub(r"\s+", "", s.replace("<think>", "").replace("</think>", ""))
     if content_key(response) != content_key(assistant_text):
         raise ValueError("Template altered or dropped solution content")
+    if assistant_end_token(row) == BASE_EOS:
+        # Opt-in per training row. The prompt contains a separate, masked CHAT_END.
+        # Keep it, all content tokens and the template's trailing newline intact.
+        eos_id = tokenizer.convert_tokens_to_ids(BASE_EOS)
+        if (type(eos_id) is not int or eos_id == end_id or eos_id != tokenizer.eos_token_id
+                or tokenizer.decode([eos_id], skip_special_tokens=False) != BASE_EOS):
+            raise ValueError("Expected Qwen Base EOS distinct from chat end")
+        ids[assistant_end] = end_id = eos_id
+        full_text = prompt_text + full_text[len(prompt_text):].replace(CHAT_END, BASE_EOS, 1)
+        if tokenizer.encode(full_text, add_special_tokens=False) != ids:
+            raise ValueError("Replacing the assistant end changed other training tokens")
     if len(ids) > max_length:
         return None
     labels = [IGNORE_INDEX] * len(ids)

@@ -16,17 +16,59 @@ import numpy as np
 from dataset import sample_embeddings as embedding
 from dataset import scan_structure_ward as ward
 from dataset import select_structure_cores as cores
+from dataset import structure_fps_endoftext as variant
 from dataset import structure_fps_training as data
 from dataset import train_structure_fps as runner
 from dataset.likelihood_training import tree_hashes, verify_bundle
 from dataset.tests.test_curated_training import FAKE_TRAIN
 from dataset.tests.test_likelihood import Tokenizer
 from recipe.common import ROOT, digest, file_hash, iter_jsonl, read_json, validate_prepared, write_json, write_jsonl
-from recipe.encoding import question_id
+from recipe.encoding import BASE_EOS, CHAT_END, encode_example, question_id
 from recipe.pipeline import Pipeline
 
 
 class FPSGeometryTests(unittest.TestCase):
+    def test_other_ward_cuts_retained_with_original_matrix_order(self):
+        tmp_root = ROOT / '.test_tmp'
+        tmp_root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=tmp_root) as tmp:
+            scan, pool = Path(tmp) / 'scan', Path(tmp) / 'pool'
+            pool.mkdir()
+            labels = np.arange(variant.POOL_SIZE) % 40 + 1
+            all_labels = np.column_stack((labels % 36 + 1, labels, labels % 50 + 1))
+            ward.save_array(scan / 'labels_by_t.npy', all_labels)
+            ward.save_array(scan / 'ward_linkage.npy', np.zeros((2, 4)))
+            write_json(scan / 'scan_summary.json', {'t_values': [36, 40, 50]})
+            write_json(scan / 'ward_tree.json', {})
+            (scan / 'scan_summary.csv').write_text('test', encoding='utf-8')
+            write_json(scan / 'complete.json', {'files': tree_hashes(scan), 'plan_identity': 'test'})
+            plan = {'spec': {'sources': {'scan_run': str(scan)}, 'scan_plan_identity': 'test'}}
+            self.assertEqual(variant.copy_scan(pool, plan, labels), [36, 40, 50])
+            np.testing.assert_array_equal(np.load(pool / 'labels_by_t.npy'), all_labels)
+            with self.assertRaisesRegex(ValueError, 'not aligned'):
+                variant.copy_scan(pool, plan, labels[::-1])
+
+    def test_endoftext_is_opt_in_and_keeps_user_and_trailing_newline_masked(self):
+        tok = Tokenizer()
+        tok.eos_token_id = tok.convert_tokens_to_ids(BASE_EOS)
+        row = {'messages': [{'role': 'user', 'content': 'Original prompt'}],
+               'response': '<think>Original derivation</think>\nFinal answer'}
+        old = encode_example(tok, row)
+        new = encode_example(tok, dict(row, assistant_end_token=BASE_EOS))
+        pos = old['assistant_end']
+        self.assertEqual(new['labels'][pos], tok.eos_token_id)
+        for name in ('input_ids', 'labels'):
+            self.assertEqual([i for i, (a, b) in enumerate(zip(old[name], new[name], strict=True)) if a != b], [pos])
+        self.assertTrue(all(x == -100 for x in new['labels'][:new['prompt_length']]))
+        self.assertEqual(new['labels'][pos+1:], [-100])
+        self.assertEqual(new['rendered_text'], tok.decode(new['input_ids']))
+        self.assertEqual(new['supervised_text'], row['response'] + BASE_EOS)
+        self.assertEqual(encode_example(tok, row), old)
+        with self.assertRaisesRegex(ValueError, 'Unsupported'):
+            encode_example(tok, dict(row, assistant_end_token='eos'))
+        with self.assertRaisesRegex(ValueError, 'Reserved'):
+            encode_example(tok, dict(row, response='Duplicate'+BASE_EOS, assistant_end_token=BASE_EOS))
+
     def test_known_fps_order_uses_minimum_distance_and_stable_ties(self):
         # Cardinal directions: first seed ties at all points; source row 0 wins.
         points = np.array([[0., -1], [0., 1], [-1., 0], [1., 0]])
@@ -92,7 +134,8 @@ class StructureFPSTrainingTests(unittest.TestCase):
 
     @classmethod
     def build_sources(cls):
-        sizes = [140]*4+[75]*4+[40]*8+[20]*16+[5]*8
+        # Exercise the full 5,000-row pool, including the excluded eight clusters.
+        sizes = [180]*4+[160]*4+[140]*8+[120]*16+[75]*8
         raw_labels = np.repeat(np.arange(40), sizes)
         n = len(raw_labels)
         original = []
@@ -233,6 +276,62 @@ class StructureFPSTrainingTests(unittest.TestCase):
         self.assertEqual(read_json(self.out / 'preflight.json')['excluded_by_reason'], {'holdout_or_benchmark_overlap': 3})
         self.assertEqual(self.source_before, {p: tree_hashes(Path(p)) for p in self.source_before})
         self.assertFalse(any((self.out / g).exists() for g in data.GROUPS))
+
+    def test_endoftext_inherits_full_pool_and_each_frozen_selection(self):
+        self.prepare()
+        source = self.out / 'bundle'
+        original_hashes = tree_hashes(source)
+        target_run = self.root / 'runs/structure-fps-endoftext-320x30-s42'
+        self.tokenizer.eos_token_id = self.tokenizer.convert_tokens_to_ids(BASE_EOS)
+        tf = SimpleNamespace(AutoTokenizer=SimpleNamespace(from_pretrained=lambda *a, **k: self.tokenizer))
+        args = ['train_structure_fps.py', '--endoftext-from', str(self.out), '--prepare-only']
+        with (patch.dict(sys.modules, {'transformers': tf}), patch('builtins.print'),
+              patch.dict(os.environ, REPEAT_SFT_ROOT=str(self.root)), patch.object(sys, 'argv', args),
+              patch.object(data, 'select_groups', side_effect=AssertionError('Must not recompute FPS')),
+              patch.object(Pipeline, 'invoke', side_effect=AssertionError('Must not start training'))):
+            runner.main()
+            plan = verify_bundle(target_run)
+            runner.main()
+        self.assertEqual(verify_bundle(target_run), plan)
+        self.assertEqual(tree_hashes(source), original_hashes)
+        self.assertEqual(plan['groups'], self.plan['groups'])
+        self.assertEqual(plan['config'], self.plan['config'])
+        target = target_run / 'bundle'
+        for f in ('selection.json', 'source_sample_index.jsonl', 'context_embeddings.npy', 'candidate_audit.jsonl'):
+            self.assertEqual(file_hash(source / f), file_hash(target / f))
+        samples = list(iter_jsonl(target / 'pool/samples.jsonl'))
+        self.assertEqual(len(samples), 5000)
+        self.assertEqual(plan['endoftext']['verified_single_token_changes'], 5000)
+        labels = np.load(self.core_root / 'setup/labels.npy')
+        np.testing.assert_array_equal(np.load(target / 'pool/labels.npy'), labels)
+        np.testing.assert_array_equal(np.load(target / 'pool/structure_embeddings.npy'), self.structure)
+        core = {r['question_id'] for r in self.core_rows}
+        for i, r in enumerate(samples):
+            meta = r['structure_fps']
+            self.assertEqual(meta['source_matrix_row'], i)
+            self.assertEqual(meta['cluster_rank'], labels[i])
+            self.assertEqual(meta['kept_in_core'], r['question_id'] in core)
+            self.assertEqual(r['assistant_end_token'], BASE_EOS)
+        for group in data.GROUPS:
+            old, new = (path / 'prepared' / group for path in (source, target))
+            manifest = validate_prepared(new)
+            self.assertEqual(manifest['arguments']['assistant_end_token'], BASE_EOS)
+            for name in ('selection_index.jsonl', 'annotations.jsonl', 'context_embeddings.npy',
+                         'holdout.jsonl', 'panel.jsonl', 'chat_template.jinja'):
+                self.assertEqual(file_hash(new / name), file_hash(old / name))
+            before = list(iter_jsonl(old / 'train.jsonl'))
+            after = list(iter_jsonl(new / 'train.jsonl'))
+            self.assertEqual(after, [dict(r, assistant_end_token=BASE_EOS) for r in before])
+            for r in after:
+                saved = samples[r['structure_fps']['source_matrix_row']]
+                self.assertIn(group, saved['structure_fps']['selected_groups'])
+                self.assertEqual(r['sample_id'], saved['sample_id'])
+            for r in iter_jsonl(new / 'inspection.jsonl'):
+                self.assertTrue(r['supervised_text'].endswith(BASE_EOS))
+                self.assertIn(CHAT_END, r['masked_prompt_text'])
+                self.assertNotIn(BASE_EOS, r['masked_prompt_text'])
+        self.assertFalse(any((target_run / group).exists() for group in data.GROUPS))
+        self.assertEqual(self.source_before, {p: tree_hashes(Path(p)) for p in self.source_before})
 
     def test_actual_child_pause_resume_all_four_fresh_groups_and_all_milestones(self):
         self.prepare()

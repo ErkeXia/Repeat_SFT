@@ -30,10 +30,18 @@ GROUPS = {'k04-m80': (4, 80), 'k08-m40': (8, 40), 'k16-m20': (16, 20), 'k32-m10'
 SIZE, EPOCH_COUNT, MAX_LENGTH = 320, 30, 10240
 EPOCHS = [*range(11), *range(13, 30, 3), 30]
 UPDATES = SIZE * EPOCH_COUNT
-EXTRA_CODE = ('__init__.py', 'structure_fps_training.py', 'train_structure_fps.py',
+EXTRA_CODE = ('__init__.py', 'structure_fps_training.py', 'train_structure_fps.py', 'structure_fps_endoftext.py',
               'select_structure_cores.py', 'scan_structure_ward.py', 'sample_embeddings.py',
               'train_likelihood_extremes.py', 'likelihood_training.py', 'likelihood_utils.py',
               'STRUCTURE_FPS_TRAINING.md')
+
+
+def freeze_code(stage):
+    snapshot_code(stage / 'code')
+    for name in EXTRA_CODE:
+        target = stage / 'code/dataset' / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / 'dataset' / name, target)
 
 
 def training_config(original):
@@ -141,6 +149,7 @@ def candidate_row(core):
     if qid != core['question_id'] or not isinstance(core['response'], str) or not core['response'].strip():
         raise ValueError('Question identity changed or reference solution is empty')
     return {'question_id': qid, 'sample_id': digest([qid, core['response']]), 'row_index': core['row_index'],
+            **({'assistant_end_token': core['assistant_end_token']} if 'assistant_end_token' in core else {}),
             'question': core['question'], 'response': core['response'],
             'answer': core.get('answer', core.get('reference_answer')), 'source': 'jasonrqh/Math-CoT-20k',
             'messages': [{'role': 'user', 'content': core['question']+MATH_SUFFIX}],
@@ -227,6 +236,9 @@ def prepare(out, request, check_stop=lambda: None):
         if plan['protocol'] != PROTOCOL or plan['request'] != request:
             raise ValueError('Different experiment inputs; repeat the original command or choose a new --out')
         return plan
+    if 'endoftext_from' in request:
+        from dataset.structure_fps_endoftext import prepare_variant
+        return prepare_variant(out, request, check_stop)
     baseline, panel_root = Path(request['base_run']), Path(request['panel_dir'])
     cores.separate_output(out, baseline, panel_root, Path(request['cores']))
     allowed = {'pipeline.lock'}
@@ -334,11 +346,7 @@ def prepare(out, request, check_stop=lambda: None):
                 'sources': {'core_plan_identity': core_plan['identity'], 'base_run': str(baseline)},
                 'selection': selection['groups'][name], 'stats': {'train': SIZE}, 'files': tree_hashes(target)})
         ward.atomic_text(stage / 'review.html', review_html(groups, quotas, config))
-        snapshot_code(stage / 'code')
-        for name in EXTRA_CODE:
-            target = stage / 'code/dataset' / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / 'dataset' / name, target)
+        freeze_code(stage)
         plan = {'protocol': PROTOCOL, 'created_at': now(), 'request': request, 'config': config, 'model': model,
                 'max_length': MAX_LENGTH, 'updates_per_group': UPDATES, 'group_order': list(GROUPS),
                 'groups': selection['groups'], 'numpy_version': np.__version__,

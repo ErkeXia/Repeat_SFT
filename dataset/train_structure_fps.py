@@ -71,25 +71,40 @@ def execute(out, plan, pipeline, stop_after=None):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--cores', default='artifacts/actions15-ward40-top32-core60-v1')
-    p.add_argument('--base-run', default='runs/random-lora-s42', help='Inherit actual pinned Base, LR, LoRA, seed and tokenizer')
+    p.add_argument('--cores', help='Saved Ward core export. End-of-text variants use the original path by default.')
+    p.add_argument('--base-run', help='Inherit actual pinned Base, LR, LoRA, seed and tokenizer')
     p.add_argument('--embedding-run', help='Override the original dual-embedding run location if moved')
-    p.add_argument('--panel-dir', default='artifacts/transfer-s2026')
-    p.add_argument('--out', default='runs/structure-fps-320x30-s42')
+    p.add_argument('--panel-dir')
+    p.add_argument('--endoftext-from', help='Reproduce a saved FPS selection, changing only the supervised assistant end')
+    p.add_argument('--source-run', help='Moved full annotation export for --endoftext-from')
+    p.add_argument('--out')
     p.add_argument('--prepare-only', action='store_true', help='Freeze all four datasets/config/code; do not load model weights')
     p.add_argument('--stop-after', type=int, help='Pause the first unfinished group at this absolute update; omit on resume')
     p.add_argument('--worker', help=argparse.SUPPRESS)
     args = p.parse_args()
+    if args.endoftext_from and (args.base_run or args.embedding_run or args.panel_dir):
+        p.error('--endoftext-from inherits the Base, vectors and panels from the frozen experiment')
+    if args.source_run and not args.endoftext_from:
+        p.error('--source-run is only for a moved annotation export with --endoftext-from')
     if args.stop_after is not None and not 1 <= args.stop_after <= UPDATES:
         p.error(f'Use 1 <= stop-after <= {UPDATES}')
     if os.name != 'posix' and not args.worker and not args.prepare_only:
         raise RuntimeError('Run actual training on the Linux VM; local tests use synthetic inputs only')
     if not args.worker:
         configure_runtime()
-    out = Path(args.worker).resolve() if args.worker else artifact_path(args.out)
-    request = None if args.worker else {'cores': str(artifact_path(args.cores)), 'base_run': str(artifact_path(args.base_run)),
-               'embedding_run': str(artifact_path(args.embedding_run)) if args.embedding_run else None,
-               'panel_dir': str(artifact_path(args.panel_dir))}
+    default = 'runs/structure-fps-endoftext-320x30-s42' if args.endoftext_from else 'runs/structure-fps-320x30-s42'
+    out = Path(args.worker).resolve() if args.worker else artifact_path(args.out or default)
+    if args.worker:
+        request = None
+    elif args.endoftext_from:
+        request = {'endoftext_from': str(artifact_path(args.endoftext_from)),
+                   'cores': str(artifact_path(args.cores)) if args.cores else None,
+                   'source_run': str(artifact_path(args.source_run)) if args.source_run else None}
+    else:
+        request = {'cores': str(artifact_path(args.cores or 'artifacts/actions15-ward40-top32-core60-v1')),
+                   'base_run': str(artifact_path(args.base_run or 'runs/random-lora-s42')),
+                   'embedding_run': str(artifact_path(args.embedding_run)) if args.embedding_run else None,
+                   'panel_dir': str(artifact_path(args.panel_dir or 'artifacts/transfer-s2026'))}
     if request:
         separate_output(out, *(Path(value) for value in request.values() if value))
     with Pipeline(out, inherited=bool(args.worker)) as pipeline:
@@ -100,6 +115,8 @@ def main():
                 execute(out, plan, pipeline, args.stop_after)
                 return
             plan = prepare(out, request, pipeline.check_stop)
+            if 'endoftext_from' in request:
+                print(f'End-of-text pool: {out / "bundle/pool/samples.jsonl"}', flush=True)
             config = plan['config']
             print(f'Four datasets ready: {out / "bundle/prepared"}\n'
                   f'Fresh Base: {plan["model"]}; LoRA={config["finetuning"]}\n'

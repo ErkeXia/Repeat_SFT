@@ -12,7 +12,7 @@ from recipe.common import (append_jsonl, capture_rng, digest, environment, epoch
                            fresh_dir, iter_jsonl, lr_for_update, now, read_json, restore_rng,
                            seed_everything, snapshot_code, validate_prepared, write_json, write_jsonl)
 from recipe.checkpoints import latest_recovery, prune_recovery, save_checkpoint
-from recipe.encoding import encode_example, inspect_example, pad_batch
+from recipe.encoding import BASE_EOS, CHAT_END, assistant_end_token, encode_example, inspect_example, pad_batch
 from recipe.modeling import load_model, training_loss
 from recipe.paths import artifact_path, configure_runtime
 from recipe.progress import TrainingProgress
@@ -102,6 +102,19 @@ def main():
         raise ValueError(f"Expected {config['expected_train_size']} examples, got {len(train_rows)}")
     if len({r["question_id"] for r in train_rows}) != len(train_rows):
         raise ValueError("Duplicate training questions")
+    end_tokens = {assistant_end_token(row) for row in train_rows}
+    if len(end_tokens) != 1:
+        raise ValueError("Training rows disagree on assistant_end_token")
+    end_token = end_tokens.pop()
+    declared = read_json(run / "data/manifest.json")["arguments"].get("assistant_end_token")
+    if declared is not None and declared != end_token:
+        raise ValueError("Training rows do not match the prepared assistant_end_token")
+    if args.resume and end_token != metadata["semantics"].get("assistant_end_token", CHAT_END):
+        raise ValueError("Training end token differs from the original run")
+    if end_token == BASE_EOS:
+        metadata["semantics"].update(assistant_end_token=end_token,
+                                     loss="mean over assistant next-token targets including endoftext")
+        print(f"Supervised assistant end: {end_token}", flush=True)
     from recipe.data import OverlapIndex
     forbidden = list(iter_jsonl(run / "data" / "holdout.jsonl")) + list(iter_jsonl(run / "data" / "overlap_references.jsonl"))
     overlap = OverlapIndex(forbidden)
