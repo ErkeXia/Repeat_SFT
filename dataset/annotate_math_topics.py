@@ -34,7 +34,7 @@ def load_plan(out):
     return plan
 
 
-def collected(out, plan):
+def collected(out, plan, *, parse_reply=topics.parse_reply):
     """Match response IDs within each part. Resolve a missing response only after downloading all output/error files."""
     folder = out / 'setup'
     samples = list(iter_jsonl(folder / 'samples.jsonl'))
@@ -64,7 +64,7 @@ def collected(out, plan):
                 cid = raw.get('custom_id')
                 if cid not in ids or cid in labels:
                     raise ValueError(f'Duplicate or unexpected response ID in {raw_path}: {cid}')
-                labels[cid] = topics.parse_reply(raw)
+                labels[cid] = parse_reply(raw)
         for cid in ids - labels.keys():
             labels[cid] = {'status': 'missing_response', 'error': f'Missing response in {part["name"]}'}
     rows = []

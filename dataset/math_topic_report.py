@@ -59,6 +59,11 @@ def card(row):
     if alt:
         reasons.append(f'备选 {alt} · {TOPICS[alt][0]} / {TOPICS[alt][1]}')
     flags = [row['status'], *row['input_flags']]
+    if row.get('escape_repaired'):
+        flags.append('escape_repaired')
+        reasons.append('已离线修复 JSON 转义')
+        if row.get('reason_control_chars'):
+            reasons.append('分类理由含控制字符，请核对原文')
     if row['needs_review']:
         flags.append('review')
     if row['status'] not in ('labeled', 'pending'):
@@ -76,7 +81,7 @@ def card(row):
             f'<pre>{escape(row["question"] or "未提交")}</pre>{escape(note)}{original}</article>')
 
 
-def report(out, plan, rows):
+def report(out, plan, rows, *, repair_stats=None):
     folder = out / 'report'
     labeled = [r for r in rows if r['status'] == 'labeled']
     review = [r for r in rows if r['needs_review']]
@@ -92,6 +97,8 @@ def report(out, plan, rows):
                'alternative_labels': sum(bool(r['alternative_topic_id']) for r in labeled),
                'input_flags': dict(Counter(f for r in rows for f in r['input_flags'])),
                'domain_counts': {d: domain[d] for d in TAXONOMY}, 'topic_counts': {t: topic[t] for t in TOPICS}}
+    if repair_stats is not None:
+        summary['offline_repair'] = repair_stats
     write_jsonl(folder / 'results.jsonl', rows)
     write_jsonl(folder / 'needs_review.jsonl', review)
     fields = ('question_id', 'row_index', 'domain', 'topic_id', 'topic', 'alternative_topic_id', 'reason',
@@ -100,6 +107,8 @@ def report(out, plan, rows):
     write_json(folder / 'summary.json', summary)
     phase = '试标' if plan['spec']['mode'] == 'pilot' else '全量'
     title = f'数学题领域与主题 · {phase} {len(rows)} 题'
+    if repair_stats is not None:
+        title += ' · 离线修复版'
     page = [f'<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1"><title>{title}</title>{STYLE}<body><h1>{title}</h1>',
             f'<p class="ok">已分类 {n}　待回收 {status["pending"]}　未分类 {failed}　需复核 {len(review)}'
@@ -107,6 +116,12 @@ def report(out, plan, rows):
             '<p>占比以已分类题目为分母，每题只计主标签。需复核可与已分类重叠。此处未与人工标签比对。</p>',
             '<section><h2>点击领域或主题筛选题目</h2><table><thead><tr><th>领域</th><th>题数</th>'
             '<th>占比</th><th>二级主题与题数</th></tr></thead><tbody>']
+    repair_filter = ''
+    if repair_stats is not None:
+        page.insert(1, f'<p>原有 {repair_stats["labeled_before"]} 题已分类。'
+                       f'本次检查 {repair_stats["attempted"]} 条 JSON 转义错误，'
+                       f'修复 {repair_stats["repaired"]} 条，仍有 {repair_stats["unresolved"]} 条未通过校验。</p>')
+        repair_filter = '<option value="escape_repaired">已离线修复</option>'
     for d, group in TAXONOMY.items():
         pct = f'{domain[d]/n:.1%}' if n else '—'
         buttons = ''.join(f'<button data-topic="{k}">{k} {v} · {topic[k]}</button>' for k, v in group.items())
@@ -114,11 +129,13 @@ def report(out, plan, rows):
                     f'<td>{domain[d]}</td><td>{pct}</td><td>{buttons}</td></tr>')
     page.append('</tbody></table></section><nav><button data-topic="">重置筛选</button><b id="selection"></b>'
                 '<select id="filter" aria-label="复核筛选"><option value="">全部状态</option>'
+                f'{repair_filter}'
                 '<option value="review">需复核</option><option value="alternate">有备选标签</option>'
                 '<option value="failed">未分类</option><option value="removed_section">已去除附加段落</option>'
                 '<option value="check_figure">核对图示</option></select>'
                 '<input type="search" id="search" placeholder="搜索行号、题干、题号或理由"><span id="count"></span></nav>')
     page.extend(card(r) for r in sorted(rows, key=lambda r: not r['needs_review']))
     atomic_text(folder / 'report.html', '\n'.join(page) + SCRIPT + '</body></html>')
-    print(f'REPORT labeled={n}/{len(rows)} review={len(review)} pending={status["pending"]} '
-          f'failed_or_no_question={failed} {folder / "report.html"}', flush=True)
+    if repair_stats is None:  # Offline repair publishes the staged report before printing its final path.
+        print(f'REPORT labeled={n}/{len(rows)} review={len(review)} pending={status["pending"]} '
+              f'failed_or_no_question={failed} {folder / "report.html"}', flush=True)

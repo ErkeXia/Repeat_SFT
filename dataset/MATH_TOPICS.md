@@ -84,6 +84,66 @@ tail -n 30 -f "$LOG"
 
 全量目录为 `/data/repeat_sft/runs/math-topics-5000-s42/`。脚本验证题库、抽样、提示词及配置一致后，复用试标中成功返回的标签，包括标记为需复核的有效标签。若 200 题全成功且所有题都有可用题干，只需再发 4800 个请求，每文件最多 500 题。试标失败的题会随全量再提交一次。加 `--prepare-only` 可先检查复用数和新增请求数。若要改提示词，先用新的 `--out` 做新一轮试标，旧目录继续使用当时保存的请求。
 
+## 5. 离线修复 JSON 转义错误
+
+全量标注结束后，可以用原始 Batch 回包恢复报 `Invalid \escape` 的记录。保留原任务的 `setup/`、`batch_state/`、`downloads/` 和 `report/results.jsonl`。脚本只用 Python 标准库，不调用 API、不需要密钥或 GPU，也不改写原任务。
+
+在 A100 上执行。下方采用这次完成日志中的实际路径。如果这台机器的任务目录位于 `/data/repeat_sft`，按第一节设置存储根目录即可。
+
+```bash
+cd /workspace/Repeat_SFT
+export REPEAT_SFT_ROOT=/workspace/data/repeat_sft
+python3 -B dataset/repair_math_topic_escapes.py
+```
+
+加 `--dry-run` 可只预览结果，不写文件。默认读取 `runs/math-topics-5000-s42`，输出到独立的 `runs/math-topics-5000-s42-repaired-v1`。使用 `--source`、`--out` 可以更换路径。相同输入重复执行会校验已保存的结果。
+
+程序按每条回包的 `custom_id` 关联题目，只在 JSON 解码器指出的非法转义位置补一个反斜杠，再用原来的主题、备选标签、复核标记和理由校验规则检查。合法转义保持原样。如果修复后的理由含控制字符，会标记为需复核。原有有效标注、缺少题干的题和其他错误保持原状。不能从原回包可靠恢复的标签不会被猜测填入。
+
+| 修复目录下的文件 | 内容 |
+| --- | --- |
+| `report/report.html` | 全部题目的更新报告，可筛选“已离线修复” |
+| `report/summary.json` | 更新后的统计，含 `offline_repair` 修复前后对比 |
+| `report/escape_repairs.jsonl` | 每条候选记录的原回复内容、修复文本、插入位置、结果和失败原因 |
+| `report/remaining_unlabeled.jsonl` | 修复后仍未分类的题，包括 `no_question` |
+| `report/annotations.jsonl` | 全部已分类的主标签和理由 |
+| `report/results.jsonl` | 含所有题目和状态的完整结果，供矩阵脚本读取 |
+
+用修复后的结果生成新矩阵，沿用上面的存储根目录。
+
+```bash
+python3 -B dataset/structure_domain_matrix.py \
+  --results runs/math-topics-5000-s42-repaired-v1/report/results.jsonl \
+  --out artifacts/structure-domain-32x6-s42-repaired-v1 \
+  --print-tables
+```
+
+## 6. 直接用原始标注结果生成 32 × 6 结构簇与领域矩阵
+
+在 A100 上执行。只需要 Python 标准库，无需 API 密钥、GPU 或虚拟环境。
+
+```bash
+cd /workspace/Repeat_SFT
+REPEAT_SFT_ROOT=/data/repeat_sft REPEAT_SFT_VAST=1 \
+  python3 -B dataset/structure_domain_matrix.py --print-tables
+```
+
+程序从 `runs/structure-fps-endoftext-320x30-s42/bundle/pool/samples.jsonl` 读取原结构簇，从 `runs/math-topics-5000-s42/report/results.jsonl` 读取所有标注状态。按 `question_id` 关联和核对原始行号。5000 题中如果仍有 `pending`，程序会提示剩余数量，等标注完成后再运行即可。
+
+保留原 Ward 40 簇中按题量排名前 32 的完整簇，编号为 `t040-c001` 到 `t040-c032`。包含每簇核心 60% 以外的题目。每个有效主标签计一次，包含已分类但建议复核的题目。备选标签不计入。Other、空题干、格式错误、API 错误和缺失回包都排除在占比分母之外。
+
+默认输出在 `/data/repeat_sft/artifacts/structure-domain-32x6-s42/`。
+
+| 文件 | 内容 |
+| --- | --- |
+| `counts.csv` | 每簇各领域题数，行名后只有六列领域 |
+| `row_percent.csv` | 各领域题数除以本簇六个领域的总题数，再乘 100，数值 25 表示 25% |
+| `report.html` | 可单独下载的两张热力图，悬停查看题数和百分比 |
+| `coverage.csv` | 原簇大小、实际分母、每种排除原因的题数 |
+| `summary.json` | 输入文件、校验值、总体计数和分母为零的簇 |
+
+当某一簇没有有效主标签，占比在 CSV 中留空，在报告中显示为 —。可用 `--pool` 指定同一题库的轻量文件 `pool/verification.jsonl`。若后续修复了标注，使用 `--results` 指定更新的完整结果和 `--out artifacts/structure-domain-32x6-s42-v2` 另存新版。
+
 ## 中断与恢复
 
 重新连接后按第一节设置路径与 Python，重新导出密钥，再次执行同一条启动命令。沿用原有 `--out` 与参数。已有批次会接着查询或下载，已收齐的任务可离线重建报告。切换到新的输出目录会创建新任务。远端已接收的 Batch 在本地进程退出后仍可能继续运行。
