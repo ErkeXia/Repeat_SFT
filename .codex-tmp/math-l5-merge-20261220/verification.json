@@ -1,0 +1,32 @@
+{
+  "sources": [
+    {
+      "name": "math_L5_reportA100.html",
+      "sha256": "c7c6acc13ee670d884e5d3477e6f20cae131a6f99295c8326ea468c762d08ada",
+      "machine": "A100",
+      "metadata": "A100 · k04-m80、k08-m40、k32-m10 · NVIDIA A100-SXM4-40GB · 并发 16 · 显存预算 94% · 评测计划 1e3da538444f",
+      "input_path": "C:\\Users\\xek20\\Desktop\\math_L5_reportA100.html",
+      "format": "HTML"
+    },
+    {
+      "name": "k16_m20_math_L5_report.html",
+      "sha256": "a031cefbef9b955d93f7e020728317d2c3b1e6ad2accd64f611a263bac32bb07",
+      "machine": "5090",
+      "metadata": "5090 · k16-m20 · NVIDIA GeForce RTX 5090 · 并发 8 · 显存预算 85% · 评测计划 7828bb08bb96",
+      "input_path": "C:\\Users\\xek20\\Desktop\\k16_m20_math_L5_report.html",
+      "format": "HTML"
+    }
+  ],
+  "nodes": 36,
+  "subject_nodes": 252,
+  "attempts": 19296,
+  "max_pass4": 0.7089552238805971,
+  "max_nodes": [
+    [
+      "k08-m40",
+      7
+    ]
+  ],
+  "all_arithmetic_checks": true,
+  "output_sha256": "9e4d62942003924dec683e02818221b5e43c6055767d3d26810603c3060d9b2c"
+}
