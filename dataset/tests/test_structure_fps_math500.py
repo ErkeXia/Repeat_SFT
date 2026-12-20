@@ -85,7 +85,9 @@ class StructurePass4(unittest.TestCase):
                     'data_files': tree_hashes(run / 'data'), 'tokenizer_files': tree_hashes(run / 'tokenizer')}
             meta['config_sha256'] = digest({k: meta[k] for k in IDENTITY_KEYS})
             write_json(run / 'run.json', meta)
-            for epoch in reports.EPOCHS:
+            for g, epoch in reports.schedule(part):
+                if g != group:
+                    continue
                 path = run / f'checkpoints/epoch-{epoch:03d}'
                 make_checkpoint(path, meta, epoch)
                 (path / 'training_state.pt').unlink()  # Inference-only copy.
@@ -124,6 +126,94 @@ class StructurePass4(unittest.TestCase):
         write_jsonl(folder / 'math500.jsonl', math[:134])
         with self.assertRaisesRegex(ValueError, 'changed'):
             level5.load_panel(folder)
+
+    def test_level5_extra_cli_only_ten_nodes_and_fresh_seeds(self):
+        key = reports.A100_EXTRA
+        expected = {('k04-m80', 5), ('k04-m80', 13), ('k08-m40', 5), ('k08-m40', 13),
+                    ('k16-m20', 5), ('k16-m20', 13), ('k16-m20', 30),
+                    ('k32-m10', 5), ('k32-m10', 13), ('k32-m10', 30)}
+        self.assertEqual(set(reports.schedule(key)), expected)
+        self.assertEqual(len(reports.schedule(key)), 10)
+        _, _, panel = self.fixture(key, full_math=self.export_level5())
+        old = self.root / 'postprocess/math500-level5-pass4-v1/a100/report/summary.json'
+        write_json(old, {'previous': True})
+        cmd = [sys.executable, '-B', str(ROOT / 'dataset/evaluate_structure_fps.py'),
+               '--experiment', str(self.root), '--level5', 'a100-extra', '--prepare-only']
+        env = {**os.environ, 'REPEAT_SFT_ROOT': str(self.root), 'HF_HOME': str(self.root / 'cache')}
+        result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('seed=314160; 5360 attempts; concurrency=16', result.stdout)
+        job = self.root / 'postprocess/math500-level5-pass4-extra-v1/a100-extra'
+        plan = runner.frozen(job)
+        self.assertEqual(plan['epochs'], [5, 13, 30])
+        self.assertEqual(plan['nodes'], [list(p) for p in reports.schedule(key)])
+        self.assertEqual({(g, int(e)) for g, run in plan['runs'].items() for e in run['checkpoints']}, expected)
+        common = plan['common']
+        self.assertEqual(common['generation'], {**read_json(ROOT / 'configs/generation.json'), 'seed': 314160})
+        self.assertEqual(common['engine']['gpu_memory_utilization'], .94)
+        self.assertEqual(common['panel_sha256'], digest(panel))
+        self.assertEqual(len({stable_seed(s, q['sample_id']) for s in (314159, 314160)
+                              for q in runner.trials(panel)}), 1072)
+        folder = self.root / level5.DEFAULT_DIR
+        with self.assertRaisesRegex(ValueError, 'Seed differs'):
+            runner.prepare(job, self.root, key, level5_dir=folder, seed=42)
+        conflict = self.root / 'seed-conflict'
+        conflict.mkdir()
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            runner.prepare(conflict, self.root, key, level5_dir=folder, seed=314159)
+        self.assertEqual(read_json(old), {'previous': True})
+
+    @patch('os.fsync')
+    def test_level5_extra_overlapped_grade_interruption_resume_and_reports(self, _):
+        key = reports.A100_EXTRA
+        fixture = self.fixture(key, full_math=self.export_level5())
+        job, plan, panel = fixture
+        first, second = reports.schedule(key)[:2]
+        log1, log2 = [runner.node_path(job, *node) / 'generation/responses.jsonl' for node in (first, second)]
+
+        async def interrupt_during_second_node(index):
+            self.assertEqual(index, 0)
+            # The first CPU grading stage and second GPU generation must overlap.
+            async def wait_for_answer():
+                while not log2.exists():
+                    await asyncio.sleep(.001)
+            await asyncio.wait_for(wait_for_answer(), timeout=5)
+            raise RuntimeError('interrupted grader')
+
+        engine = Engine()
+        with self.assertRaisesRegex(RuntimeError, 'interrupted grader'):
+            self.run_part(fixture, engine, before_grade=interrupt_during_second_node)
+        self.assertTrue(engine.closed)
+        self.assertEqual(len(list(iter_jsonl(log1))), 536)
+        saved = {row['sample_id'] for row in iter_jsonl(log2)}
+        self.assertTrue(0 < len(saved) < 536)
+        before = file_hash(log1)
+        resumed = Engine()
+        rows = self.run_part(fixture, resumed)
+        self.assertEqual(file_hash(log1), before)
+        self.assertEqual(len(resumed.calls) + len(saved) + 536, 5360)
+        self.assertEqual(resumed.peak, 16)
+        self.assertTrue(resumed.closed)
+        self.assertEqual([(r['group'], r['epoch']) for r in rows], reports.schedule(key))
+        for rid, seed, (name, ident, path) in resumed.calls:
+            group, epoch = reports.schedule(key)[ident - 1]
+            self.assertEqual(name, f'{group}-epoch-{epoch:03d}')
+            self.assertEqual(Path(path), self.root / group / f'checkpoints/epoch-{epoch:03d}')
+            self.assertEqual(seed, stable_seed(314160, rid.split(':', 1)[1]))
+            if ident == 2:
+                self.assertNotIn(rid.split(':', 1)[1], saved)
+        summary = read_json(job / 'report/summary.json')
+        self.assertTrue(summary['complete'])
+        self.assertEqual(summary['nodes'], plan['nodes'])
+        self.assertEqual(read_json(job / 'complete.json')['nodes'], 10)
+        self.assertEqual(len((job / 'report/by_subject.csv').read_text(encoding='utf8').splitlines()), 71)
+        html = (job / 'report/report.html').read_text(encoding='utf8')
+        self.assertEqual(html.count('未安排'), 2)
+        self.assertNotIn('待完成', html)
+        self.assertIn('314160', html)
+        self.assertEqual(runner.saved_rows(job, plan, panel), rows)
+        with self.assertRaisesRegex(ValueError, 'single-job'):
+            reports.merge([job / 'report/summary.json'], self.root / 'wrong')
 
     def test_level5_cli_machine_isolation_and_frozen_worker(self):
         math = self.export_level5()
@@ -216,7 +306,7 @@ class StructurePass4(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'checkpoint changed'):
             runner.prepare(job, self.root, 2)
 
-    def run_part(self, fixture, engine, *, grade=None):
+    def run_part(self, fixture, engine, *, grade=None, before_grade=None):
         job, plan, panel = fixture
         prepared = {'tokenizer': Tokenizer(), 'options': {}, 'eos_id': 3, 'end_id': 2,
                     'prompts': {f'{q["sample_id"]}:try-{a}': [i+1] for i, q in enumerate(panel) for a in range(1,5)}}
@@ -226,6 +316,8 @@ class StructurePass4(unittest.TestCase):
         rows = runner.saved_rows(job, plan, panel)
 
         async def grader(directory, index):
+            if before_grade is not None:
+                await before_grade(index)
             group, epoch = reports.schedule(plan['part'])[index]
             runner.grade_epoch(runner.node_path(directory, group, epoch), panel, group, epoch)
 

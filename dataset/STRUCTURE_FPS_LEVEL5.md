@@ -1,5 +1,42 @@
 # 四组 FPS 模型评测全部 MATH500 Level 5
 
+## A100 单机补测 10 个节点
+
+使用原来的 134 道 Level 5 题、相同提示词和采样参数。每道题重新采样四次，即使已经答对也会保留全部四次。主种子从原来的 `314159` 改为 `314160`。预检会确认本轮 536 个逐题尝试种子各不相同，且与上次的 536 个种子没有交集。所有节点共用本轮种子，方便配对比较。只读取原训练目录和题单，不依赖旧的回答文件。
+
+| 模型 | Epoch | 回答数 |
+| --- | --- | ---: |
+| k04-m80 | 5、13 | 1,072 |
+| k08-m40 | 5、13 | 1,072 |
+| k16-m20 | 5、13、30 | 1,608 |
+| k32-m10 | 5、13、30 | 1,608 |
+
+任务按上次平均生成长度从短到长排，优先产出预计较快的节点。顺序为 K32 E30 → K32 E5 → K16 E30 → K8 E5 → K16 E5 → K8 E13 → K32 E13 → K4 E13 → K16 E13 → K4 E5。实际总耗时取决于本次生成长度和机器吞吐量。单个 vLLM 进程复用一次加载的 Base，依次切换 LoRA，沿用 A100 的 16 并发和 94% 显存预算。在生成下一节点时，CPU 同时判分并发布上一节点的报告。
+
+在已配置的 A100 上运行。沿用原来存放数据、环境和模型缓存的根目录。
+
+```bash
+cd /workspace/Repeat_SFT
+export REPEAT_SFT_ROOT=/workspace/data/repeat_sft
+bash dataset/run_structure_fps_math500.sh --level5 a100-extra --prepare-only
+```
+
+确认预检显示 `seed=314160`、`5360 attempts`、`concurrency=16`，在同一终端启动。
+
+```bash
+mkdir -p "$REPEAT_SFT_ROOT/logs"
+nohup bash dataset/run_structure_fps_math500.sh --level5 a100-extra \
+  >> "$REPEAT_SFT_ROOT/logs/fps-level5-a100-extra-v1.log" 2>&1 < /dev/null &
+echo "A100 PID=$!"
+tail -n 30 -f "$REPEAT_SFT_ROOT/logs/fps-level5-a100-extra-v1.log"
+```
+
+每完成一个节点的判分，更新 `$REPEAT_SFT_ROOT/runs/structure-fps-320x30-s42/postprocess/math500-level5-pass4-extra-v1/a100-extra/report/report.html`。同目录的 `summary.json`、`accuracy.csv`、`by_subject.csv` 只统计本轮，未安排的 K4、K8 E30 不计入分母。逐节点的原始回答、token、停止原因、逐次判分和报告保存在相邻的 `<组名>/epoch-XXX/` 下。看到 `REPORT part=a100-extra 10/10 nodes` 即已完成，无需两机合并。
+
+中断后重复相同启动命令，复用本轮已保存的回答和判分。仅需重建已完成节点的报告时使用 `--level5 a100-extra --report-only`。如需另一次独立采样，预检和启动都追加新的 `--seed` 和 `--job-name`。预检只核对原始种子和本次种子，另开任务时自行避免重复使用其他补测的种子。
+
+## 原始两机评测
+
 原 VM 导出一次题单。A100 和 5090 分别运行，之后用两个 `summary.json` 合并。用原来训练好的 `runs/structure-fps-320x30-s42`，无需重训。原 128 题任务的启动方式和结果目录见[旧面板说明](STRUCTURE_FPS_MATH500.md)。
 
 | 机器 | 参数 | 顺序 | 节点数 | 生成次数 | 并发 | vLLM 显存预算 |

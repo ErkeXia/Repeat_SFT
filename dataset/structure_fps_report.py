@@ -17,14 +17,28 @@ from recipe.common import digest, read_json, write_json, write_jsonl
 PROTOCOL = 'structure-fps-math500-pass4-v1'
 PARTS = {1: ['k04-m80', 'k08-m40'], 2: ['k16-m20', 'k32-m10']}
 A100_K32 = 'a100-k32-m10'
-LEVEL5_JOBS = {'a100': ['k04-m80', 'k08-m40', 'k32-m10'], '5090': ['k16-m20']}
+A100_EXTRA = 'a100-extra'
+# Shortest mean outputs first in the previous Level 5 run. Each pair is one
+# distinct LoRA adapter. A Cartesian product would add two unwanted epoch 30s.
+EXTRA_NODES = (
+    ('k32-m10', 30), ('k32-m10', 5), ('k16-m20', 30), ('k08-m40', 5), ('k16-m20', 5),
+    ('k08-m40', 13), ('k32-m10', 13), ('k04-m80', 13), ('k16-m20', 13), ('k04-m80', 5),
+)
+LEVEL5_PAIR = {'a100': ['k04-m80', 'k08-m40', 'k32-m10'], '5090': ['k16-m20']}
+LEVEL5_JOBS = {**LEVEL5_PAIR, A100_EXTRA: PARTS[1] + PARTS[2]}
 JOBS = {**PARTS, A100_K32: ['k32-m10'], **LEVEL5_JOBS}
 EPOCHS = [30, 1, 3, 5, 7, 9, 13, 19, 25]
 QUESTIONS = 128
 
 
 def schedule(part):
+    if part == A100_EXTRA:
+        return list(EXTRA_NODES)
     return [(group, epoch) for group in JOBS[part] for epoch in EPOCHS]
+
+
+def job_epochs(part):
+    return sorted({e for _, e in EXTRA_NODES}) if part == A100_EXTRA else EPOCHS
 
 
 def page(title):
@@ -124,7 +138,9 @@ def overview(out, parts, common, rows, sources):
                 or common.get('subjects') != SUBJECTS or common['attempts'] != ATTEMPTS):
             raise ValueError('Expected the complete MATH500 Level 5 panel')
         groups.sort()
-    expected = [(group, epoch) for group in groups for epoch in EPOCHS]
+    extra = parts == [A100_EXTRA]
+    epochs = job_epochs(parts[0])
+    expected = schedule(parts[0]) if len(parts) == 1 else [(g, e) for g in groups for e in epochs]
     if [(r['group'], r['epoch']) for r in rows] != expected[:len(rows)]:
         raise ValueError('Results must follow the scheduled group and epoch order')
     n = common['questions']
@@ -134,21 +150,29 @@ def overview(out, parts, common, rows, sources):
     label = '四组对比' if len(parts) > 1 else ('A100 · k32-m10' if parts == [A100_K32] else f'Part {parts[0]}')
     if level5 and len(parts) == 1:
         label = parts[0].upper()
+    if extra:
+        label = f'A100 补测 · {len(expected)} 个节点 · 采样种子 {common["generation"]["seed"]}'
     title = ('MATH500 Level 5' if level5 else 'MATH500') + ' · Pass@4 · ' + label
-    summary = {'protocol': PROTOCOL, 'parts': parts, 'groups': groups, 'epochs': EPOCHS, 'common': common,
+    summary = {'protocol': PROTOCOL, 'parts': parts, 'groups': groups, 'epochs': epochs, 'common': common,
                'complete': len(rows) == len(expected), 'sources': sources, 'rows': rows}
+    if extra:
+        summary['nodes'] = [list(node) for node in expected]
     write_json(out / 'summary.json', {**summary, 'summary_sha256': digest(summary)})
     csv_file(out / 'accuracy.csv', [{**{k: v for k, v in row.items() if k not in ('correct_attempt_histogram', 'by_subject')},
               **{f'correct_{k}_times': v for k, v in row['correct_attempt_histogram'].items()}} for row in rows])
+    order = (' → '.join(f'{g} E{e}' for g, e in expected) if extra else ' → '.join(map(str, epochs)))
     html = [page(title), f'<p>已完成 {len(rows)}/{len(expected)} 个节点 · 每组 {n} 道固定题 · '
-            f'执行顺序 {" → ".join(map(str, EPOCHS))}。下表按 epoch 升序排列。</p>',
+            f'执行顺序 {order}。下表按 epoch 升序排列。</p>',
             '<p><a href="summary.json">汇总 JSON</a> · <a href="accuracy.csv">指标 CSV</a></p>',
             '<h2>Pass@4 对比</h2><div class="scroll"><table><thead><tr><th>Epoch</th>',
             *(f'<th>{g}</th>' for g in groups), '</tr></thead><tbody>']
     lookup = {(r['group'], r['epoch']): r for r in rows}
-    for epoch in sorted(EPOCHS):
+    for epoch in sorted(epochs):
         html.append(f'<tr><td>{epoch}</td>')
         for group in groups:
+            if (group, epoch) not in expected:
+                html.append('<td>未安排</td>')
+                continue
             r = lookup.get((group, epoch))
             html.append(f'<td>{r["pass_at_4"]:.2%} ({r["passed_questions"]}/{n})</td>' if r else '<td>待完成</td>')
         html.append('</tr>')
@@ -190,8 +214,8 @@ def merge(paths, out):
         parts[part] = data
     level5 = bool(parts.keys() & LEVEL5_JOBS.keys())
     split = A100_K32 in parts
-    order = list(LEVEL5_JOBS) if level5 else ([1, 2, A100_K32] if split else [1, 2])
-    if level5 and set(parts) != set(LEVEL5_JOBS):
+    order = list(LEVEL5_PAIR) if level5 else ([1, 2, A100_K32] if split else [1, 2])
+    if level5 and set(parts) != set(LEVEL5_PAIR):
         raise ValueError('Level 5 requires exactly one a100 and one 5090 summary. Do not mix with 128-question jobs.')
     if not level5 and (set(parts) != set(order) or parts[1]['common'] != parts[2]['common']):
         raise ValueError('Need distinct parts with identical MATH500 panel, Base, training and evaluation settings')
